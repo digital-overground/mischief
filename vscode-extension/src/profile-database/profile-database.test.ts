@@ -4,12 +4,7 @@ import path from "node:path";
 
 import { describe, expect, test, vi } from "vitest";
 
-import { testValue } from "../test-value";
-import type { DatabaseThread } from "./profile-database";
-import {
-  ProfileDatabase,
-  stripLegacyThreadAuthentication,
-} from "./profile-database";
+import { ProfileDatabase } from "./profile-database";
 
 describe(ProfileDatabase, () => {
   test("Instances observe activation and any Instance may deactivate", async () => {
@@ -86,17 +81,6 @@ describe(ProfileDatabase, () => {
     const threadId = "10000000-0000-4000-8000-000000000001";
     const request = "20000000-0000-4000-8000-000000000001";
     try {
-      await owner.apply({
-        thread: {
-          createdAt: "2026-09-11T12:00:00.000Z",
-          id: threadId,
-          name: "Shared Thread",
-          status: "idle",
-          updatedAt: "2026-09-11T12:00:00.000Z",
-          workspace,
-        },
-        type: "putThread",
-      });
       source = await ProfileDatabase.open({
         currentWorkspace: path.join(profileDirectory, "other"),
         instanceId: "00000000-0000-4000-8000-000000000002",
@@ -122,7 +106,7 @@ describe(ProfileDatabase, () => {
     }
   });
 
-  test("any Instance may select a valid foreign Thread but cannot mutate it", async () => {
+  test("foreign Thread selections sync without reading old Thread records", async () => {
     vi.useFakeTimers();
     const profileDirectory = await mkdtemp(
       path.join(tmpdir(), "mischief-profile-database-")
@@ -140,47 +124,32 @@ describe(ProfileDatabase, () => {
       log: vi.fn<(message: string) => void>(),
       profileDirectory,
     });
-    const thread = {
-      createdAt: "2026-09-11T12:00:00.000Z",
-      id: "10000000-0000-4000-8000-000000000001",
-      name: "Shared Thread",
-      status: "waiting" as const,
-      updatedAt: "2026-09-11T12:01:00.000Z",
-      workspace: workspacePath,
-    };
+    const threadId = "10000000-0000-4000-8000-000000000001";
 
     try {
-      await owner.apply({ thread, type: "putThread" });
       await owner.apply({
-        threadId: thread.id,
+        threadId,
         type: "selectThread",
         workspace: workspacePath,
       });
       await vi.advanceTimersByTimeAsync(1000);
       await vi.waitFor(() => {
         expect(reader.snapshot()).toMatchObject({
-          selections: [{ threadId: thread.id, workspace: workspacePath }],
-          threads: [thread],
+          selections: [{ threadId, workspace: workspacePath }],
         });
       });
       await expect(
-        reader.apply({
-          thread: { ...thread, name: "Foreign write" },
-          type: "putThread",
-        })
-      ).rejects.toThrow("owning Workspace");
-      await expect(
-        reader.apply({ id: thread.id, type: "removeThread" })
-      ).rejects.toThrow("owning Workspace");
+        reader.apply({ type: "selectThread", workspace: workspacePath })
+      ).rejects.toThrow("owning Workspace Instance");
       await expect(
         reader.apply({
-          threadId: thread.id,
+          threadId,
           type: "selectThread",
           workspace: workspacePath,
         })
       ).resolves.toBeUndefined();
       expect(reader.snapshot().selections).toStrictEqual([
-        { threadId: thread.id, workspace: workspacePath },
+        { threadId, workspace: workspacePath },
       ]);
     } finally {
       await Promise.all([owner.dispose(), reader.dispose()]);
@@ -189,7 +158,7 @@ describe(ProfileDatabase, () => {
     }
   });
 
-  test("cleans authentication from existing Thread files without losing Thread data", async () => {
+  test("leaves existing Thread files untouched on startup", async () => {
     const profileDirectory = await mkdtemp(
       path.join(tmpdir(), "mischief-profile-database-")
     );
@@ -228,158 +197,10 @@ describe(ProfileDatabase, () => {
       profileDirectory,
     });
     try {
-      expect(database.snapshot().threads[0]).toMatchObject({
-        agentId: "magpi-acp",
-        error: "Login required",
-        id,
-        name: "Saved Thread",
-        retryText: "Try again",
-      });
-      expect(database.snapshot().threads[0]).not.toHaveProperty(
-        "authentication"
+      expect(database.snapshot()).not.toHaveProperty("threads");
+      await expect(readFile(filename, "utf-8")).resolves.toBe(
+        JSON.stringify(record)
       );
-      const cleaned = await readFile(filename, "utf-8");
-      expect(JSON.parse(cleaned)).toStrictEqual(
-        expect.objectContaining({
-          id,
-          name: "Saved Thread",
-          retryText: "Try again",
-        })
-      );
-      expect(cleaned).not.toContain("secret");
-    } finally {
-      await database.dispose();
-      await rm(profileDirectory, { force: true, recursive: true });
-    }
-  });
-
-  test("strips only authentication from the legacy rollback copy", () => {
-    const original = {
-      selected: { "/workspace": "thread-1" },
-      threads: [
-        { authentication: { env: { TOKEN: "secret" } }, id: "thread-1" },
-        { id: "thread-2" },
-      ],
-    };
-    expect(stripLegacyThreadAuthentication(original)).toStrictEqual({
-      selected: original.selected,
-      threads: [{ id: "thread-1" }, { id: "thread-2" }],
-    });
-    expect(original.threads[0]).toHaveProperty("authentication");
-    const clean = { threads: [{ id: "thread-1" }] };
-    expect(stripLegacyThreadAuthentication(clean)).toBe(clean);
-  });
-
-  test("imports legacy Thread registrations and selections exactly once", async () => {
-    const profileDirectory = await mkdtemp(
-      path.join(tmpdir(), "mischief-profile-database-")
-    );
-    const firstWorkspace = path.join(profileDirectory, "first-workspace");
-    const secondWorkspace = path.join(profileDirectory, "second-workspace");
-    const database = await ProfileDatabase.open({
-      currentWorkspace: firstWorkspace,
-      instanceId: "00000000-0000-4000-8000-000000000001",
-      log: vi.fn<(message: string) => void>(),
-      profileDirectory,
-    });
-    const firstId = "10000000-0000-4000-8000-000000000001";
-    const secondId = "10000000-0000-4000-8000-000000000002";
-    const previous = {
-      selected: {
-        [firstWorkspace]: firstId,
-        [secondWorkspace]: secondId,
-      },
-      threads: [
-        {
-          authentication: {
-            args: ["--login"],
-            command: "magpi-acp",
-            env: { TOKEN: "redacted" },
-            label: "Authenticate",
-          },
-          createdAt: "2026-09-11T12:00:00.000Z",
-          error: "Authentication required",
-          id: firstId,
-          manualName: true,
-          name: "First Thread",
-          retryText: "Try again",
-          sessionId: "session-1",
-          unread: true,
-          updatedAt: "2026-09-11T12:01:00.000Z",
-          usage: { size: 200, used: 100 },
-          workspace: firstWorkspace,
-        },
-        {
-          createdAt: "2026-09-11T13:00:00.000Z",
-          id: secondId,
-          name: "Second Thread",
-          updatedAt: "2026-09-11T13:01:00.000Z",
-          workspace: secondWorkspace,
-        },
-      ],
-    };
-
-    try {
-      await database.importPreviousThreads(previous);
-      await database.importPreviousThreads({
-        ...previous,
-        threads: previous.threads.map((thread) => ({
-          ...thread,
-          name: "Must not replace imported data",
-        })),
-      });
-
-      await expect(
-        database.apply({
-          thread: testValue<DatabaseThread>({
-            ...previous.threads[0],
-            agentId: "unapproved-acp",
-            status: "idle",
-          }),
-          type: "putThread",
-        })
-      ).rejects.toThrow("Thread is invalid");
-      expect(database.snapshot()).toMatchObject({
-        selections: [
-          { threadId: firstId, workspace: firstWorkspace },
-          { threadId: secondId, workspace: secondWorkspace },
-        ],
-        threads: [
-          {
-            agentId: "magpi-acp",
-            error: "Authentication required",
-            id: firstId,
-            manualName: true,
-            name: "First Thread",
-            retryText: "Try again",
-            status: "error",
-            usage: { size: 200, used: 100 },
-          },
-          {
-            ...previous.threads[1],
-            agentId: "magpi-acp",
-            status: "idle",
-          },
-        ],
-      });
-      expect(database.snapshot().threads[0]).not.toHaveProperty(
-        "authentication"
-      );
-      const filename = path.join(
-        profileDirectory,
-        "profile-db-v1",
-        "threads",
-        `${firstId}.json`
-      );
-      await expect(readFile(filename, "utf-8")).resolves.not.toContain("TOKEN");
-      await database.apply({
-        thread: testValue<DatabaseThread>({
-          ...previous.threads[0],
-          status: "error",
-        }),
-        type: "putThread",
-      });
-      await expect(readFile(filename, "utf-8")).resolves.not.toContain("TOKEN");
     } finally {
       await database.dispose();
       await rm(profileDirectory, { force: true, recursive: true });

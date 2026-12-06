@@ -19,14 +19,6 @@ interface WorkspaceRecord {
   projectRoot?: string;
   status: "active" | "inactive";
 }
-interface ThreadRecord {
-  id: string;
-  workspace: string;
-  name: string;
-  status: "idle" | "running" | "waiting" | "error";
-  unread?: boolean;
-  updatedAt: string;
-}
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 const isErrorCode = (error: unknown, code: string | number): boolean =>
@@ -43,19 +35,6 @@ const validWorkspace = (w: unknown, name: string): w is WorkspaceRecord =>
   name === `${createHash("sha256").update(w.path).digest("hex")}.json` &&
   (w.projectRoot === undefined || absolute(w.projectRoot)) &&
   (w.status === "active" || w.status === "inactive");
-const validThread = (t: unknown, name: string): t is ThreadRecord =>
-  isRecord(t) &&
-  typeof t.id === "string" &&
-  uuid.test(t.id) &&
-  name === `${t.id}.json` &&
-  absolute(t.workspace) &&
-  typeof t.name === "string" &&
-  t.name.length > 0 &&
-  t.name.length <= 200 &&
-  typeof t.updatedAt === "string" &&
-  Number.isFinite(Date.parse(t.updatedAt)) &&
-  ["idle", "running", "waiting", "error"].includes(String(t.status)) &&
-  (t.unread === undefined || typeof t.unread === "boolean");
 
 // oxlint-disable-next-line typescript/strict-void-return -- Node's execFile returns a process in addition to invoking its callback
 const run = promisify(execFile);
@@ -206,9 +185,7 @@ export const selectThread = async (
   if (
     !absolute(workspace) ||
     !uuid.test(threadId) ||
-    !current.workspaces.some(
-      (w) => w.path === workspace && w.threads.some((t) => t.id === threadId)
-    )
+    !current.workspaces.some((w) => w.path === workspace)
   ) {
     throw new Error("Thread is not in an active Workspace");
   }
@@ -239,10 +216,7 @@ export const selectThread = async (
 };
 
 export const snapshot = async (root = directory) => {
-  const [workspaces, threads] = await Promise.all([
-    records(root, "workspaces", validWorkspace),
-    records(root, "threads", validThread),
-  ]);
+  const workspaces = await records(root, "workspaces", validWorkspace);
   const active = [];
   for (const workspace of workspaces) {
     if (workspace.status !== "active") {
@@ -267,34 +241,17 @@ export const snapshot = async (root = directory) => {
       }
     }
   }
-  const listed = new Set(active.map((w) => w.path));
   const entries = active
     .map((w) => ({
       name: path.basename(w.path),
       path: w.path,
       projectRoot: w.projectRoot ?? null,
-      threads: threads
-        .filter((t) => t.workspace === w.path)
-        .map((t) => ({
-          id: t.id,
-          name: t.name,
-          status: t.status,
-          unread: t.unread === true,
-          updatedAt: t.updatedAt,
-        }))
-        .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+      threads: [],
     }))
     .toSorted((a, b) => a.name.localeCompare(b.name));
-  const attention = threads.filter(
-    (t) =>
-      listed.has(t.workspace) &&
-      (t.status === "waiting" ||
-        t.status === "error" ||
-        (t.status !== "running" && t.unread === true))
-  );
   return {
-    attention: attention.length,
-    attentionIds: attention.map((t) => t.id),
+    attention: 0,
+    attentionIds: [] as string[],
     type: "library",
     workspaces: entries,
   };

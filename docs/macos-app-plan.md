@@ -2,7 +2,7 @@
 
 ## Status
 
-Phases 1 and 2 passed their signed-app and cross-client checks; see [build and observed results](../macos/README.md). The Phase 2 companion deliberately leaves a VS Code window open when it deactivates a Workspace. Phase 3 is next; later phases remain draft. Storage formats, Phase 3 Host ownership, and remote networking will be designed as those phases approach.
+Phases 1 and 2 passed their signed-app and cross-client checks; see [build and observed results](../macos/README.md). The Phase 2 companion deliberately leaves a VS Code window open when it deactivates a Workspace. Phase 3 now has an installed, `launchd`-owned Host used by the macOS app and VS Code over a private Unix socket; the Host now owns live Threads in a local SQLite database; old JSON Thread records are left untouched and are not imported. The Host exclusively locks its private future profile before serving clients. Its socket now has a tested ACP runtime protocol, durable Host Thread records with interrupted-turn recovery, and sequential prompt queues with cancellation. VS Code and the Host share one canonical Thread record schema and validator. Explicit first-time Agent installation, the tested VS Code Host socket client, and its `AgentConnection` adapter are implemented. The VS Code adapter uses the Host for all live Threads and Agent history. Its Host transport reconnects automatically after disconnects and blocks the webview with a connection-status overlay while the Host is unreachable. VS Code and macOS now translate ACP transcript updates and render Host-owned transcripts through the same shared modules and stylesheet; the old VS Code Thread index is no longer displayed. Running tool output stays expandable and, once expanded, follows the output tail in a terminal-sized viewport. The macOS client can create, prompt, queue, stop, retry, rename, and unregister Host Threads; answer shared permission and elicitation controls; change ACP configuration; attach images; open workspace-scoped files; and preview structured diffs in-app. Host records are marked `owner: "host"`; the clients ignore old unmarked records without deleting them. Authentication, history adoption, image prompts, session configuration, bounded in-workspace `@file` context, interrupted-turn errors, and explicit Agent installation run through the Host. MagPi message Fork is routed through the Host for VS Code; tree navigation stays hidden until its transcript reset reaches every client. Staged automatic updates remain unimplemented; profile migration was intentionally skipped. Later phases remain draft. Host update details and remote networking remain to be designed.
 
 ## Goal
 
@@ -110,20 +110,26 @@ Make the macOS app an independent Mischief client.
 
 Work through the transition in this order:
 
-1. Give the Host a stable application-support directory for its database and Agent installations.
-2. Add a one-time import from the selected VS Code profile.
-3. Make the Host the single owner of ACP connections and Thread writes.
-4. Connect the macOS app to the Host for all Project, Workspace, and Thread actions.
-5. Connect the VS Code extension to the same Host instead of opening its own Agent sessions.
-6. Preserve existing Thread behavior: create, load, prompt, queue, cancel, retry, rename, unregister, history, permissions, elicitation, configuration, fork, and rollback.
-7. Keep running turns alive when the app window closes.
-8. Define what happens when the user quits while work is running.
-9. Detect incompatible client and Host versions and explain the required update.
-10. Verify that two clients cannot start duplicate runtimes for one Thread.
+1. Install the signed Host outside the replaceable app bundle, with private application-support storage. Start on local demand; keep it running independently of app Quit, and enable start-at-login only when remote access is enabled.
+2. Add one per-user local client transport, exclusive profile ownership, safe stale-owner recovery, version rejection, and two-launcher/crash tests **before** accepting ACP work. The macOS app uses the `--daemon` socket, the Host locks its private profile, and a fake Agent proves durable ACP-backed Threads over that socket. Host and Agent upgrades are separate future work.
+3. Move ACP connections and Thread writes into that single Host. Keep requests waiting while clients are disconnected; never replay an interrupted turn automatically.
+4. Start with a fresh Host Thread index. Close old extension windows after their turns finish, then require the updated extension. Ignore old JSON Thread records without reading, migrating, or deleting them.
+5. Connect VS Code and the macOS app to the Host. Neither may start a duplicate ACP connection or silently fall back when the Host is unavailable.
+6. Preserve existing Thread behavior: create, load, prompt, queue, cancel, retry, rename, unregister, history, permissions, elicitation, configuration, fork, and rollback; test simultaneous clients, app Quit/reconnect, and incompatible versions.
 
 This phase is complete when the app can create and continue a Thread with VS Code closed, and the same Thread can then be viewed and controlled from VS Code without transferring or duplicating its Agent session.
 
-The existing Profile Database ADR must be superseded here. It currently assigns Thread writes to a Workspace's VS Code extension instance and explicitly avoids a broker process.
+[ADR 0003](adr/0003-host-thread-ownership.md) describes the target and safe handoff. The existing Profile Database ADR remains in force until the actual cutover; it currently assigns Thread writes to a Workspace's VS Code extension instance and explicitly avoids a broker process.
+
+### macOS Thread viewing and prompting
+
+Sharing transcript components does not mean the macOS client has feature parity. These Phase 3 requirements now have packaged WKWebView coverage against a disposable Host and fake Agent (`macos/host/test/host.test.ts`, `macos/host/test/thread-smoke.js`):
+
+- [x] **Send messages end to end.** The page announces readiness before the Swift client connects, so initial Host snapshots are not lost during WebView loading. Packaged UI tests verify Send and Enter each deliver exactly one prompt to the selected Agent session and display its streamed reply. The composer clears only after Host acceptance, blocks duplicate submissions while awaiting acceptance, preserves rejected text/images, and does not submit during IME composition or Shift+Enter. Disconnection rejects pending requests without automatically replaying prompts.
+- [x] **Render Markdown.** macOS now supplies `item.html` using the same MarkdownIt settings as VS Code (raw HTML disabled). Packaged UI tests cover restored formatting, incrementally streamed headings/emphasis, lists, fenced code, and rejection of active HTML and JavaScript links.
+- [x] **Load older messages on scroll.** The Host returns the newest transcript page and serves older pages by cursor as the client scrolls. The macOS view initially shows 100 items and increases the window in batches of 100 near the top. It preserves the prepend scroll offset and follows streamed output only while at the bottom. The packaged UI test loads a 300-item Thread and verifies older pages, scroll anchoring, tail following, and nonduplicated replies.
+
+Real-Agent manual validation remains separate from the automated fake-Agent gate. The test runs against temporary profiles and does not restart or migrate the user's live Host.
 
 ## Phase 4: Finish the macOS product
 
@@ -135,26 +141,20 @@ Include:
 2. An update path for the app and Host.
 3. Recovery after Host or app crashes.
 4. Clear connection and Agent failure states.
-5. Migration backup and rollback instructions.
-6. macOS accessibility checks for navigation, transcript controls, dialogs, and notifications.
-7. Measured launch time, idle memory, and background CPU use.
-8. A decision on launch at login. Do not enable it by default without a user-facing reason.
-9. A clear distinction between closing the window, quitting the app, and stopping the Host.
+5. macOS accessibility checks for navigation, transcript controls, dialogs, and notifications.
+6. Measured launch time, idle memory, and background CPU use.
+7. A decision on launch at login. Do not enable it by default without a user-facing reason.
+8. A clear distinction between closing the window, quitting the app, and stopping the Host.
 
 ## Phase 5: Add remote access
 
-Treat remote access as a separate product and security plan built on the same Host.
+Treat remote access as a separate product and security plan built on the same Host. [ADR 0004](adr/0004-tailscale-remote-clients.md) records the first client, direct Tailscale connection, pairing model, and initial remote-action scope. Tailscale supplies the private network path, not Mischief's client pairing, authorization, or revocation.
 
 Before implementation, decide:
 
-- Where the Host runs and which files and Agent credentials it can access
-- Whether clients connect through a private network, direct connection, or managed relay
-- How a user pairs a client, reviews access, and revokes it
-- How transport encryption and Host identity are verified
-- Which actions are allowed remotely, especially permission and elicitation responses
-- How file links, diffs, images, and large tool output are delivered
-- What happens when the Host sleeps, disconnects, or changes networks
-- Whether a remote client can install Agents or change Host settings
+- The pairing invitation lifetime, Host-identity check, per-device credential storage, and immediate revocation behavior
+- How to limit binding to the tailnet and handle a changed Tailscale address or Host sleep
+- Safe size limits and delivery for streamed transcripts, images, and tool output (remote file links and uploads are deferred)
 - What audit history the user can inspect
 
 Start remote access as an explicit opt-in. The Host must not bind an unauthenticated port to the LAN or internet.
@@ -188,12 +188,10 @@ Notifications should represent transitions, not periodic reminders. Notification
 
 Resolve these before their phase begins:
 
-1. Whether Phase 3 merges multiple local VS Code profiles into one Host library.
-2. How the production Host is bundled, upgraded, and stopped across clients; Phase 1 only proves a bundled, app-launched diagnostic Node child.
-3. How the VS Code extension finds and starts the local Host when the app is not open.
-4. Whether app Quit stops an idle Host and what happens during a running turn.
-5. Which remote connection model to pursue.
-6. Whether a future Windows or Linux client is a product goal. This plan covers macOS only.
+1. How Host upgrades are staged until active turns finish. The signed Host is installed outside the app bundle, starts on demand through `launchd`, and remains running after clients quit; enabling remote access will also start it at login.
+2. How VS Code finds or starts the Host. The macOS app now safely starts and connects to it.
+3. Whether future VS Code profiles get separate Host libraries. Phase 3 reads Workspaces from the Default profile but imports no Threads.
+4. Whether a future Windows or Linux client is a product goal. This plan covers macOS only.
 
 ## Documentation changes
 

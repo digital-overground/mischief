@@ -43,6 +43,7 @@ export interface AgentPromptResult {
 }
 
 export interface AgentHistoryEntry {
+  owner?: "host";
   sessionId: string;
   cwd: string;
   title?: string;
@@ -57,6 +58,7 @@ export interface PromptImage {
 }
 
 export interface AgentPermissionRequest {
+  id?: string;
   message: string;
   options: { id: string; name: string; kind: string }[];
 }
@@ -66,6 +68,7 @@ export type AgentPermissionResponse =
   | { cancelled: true };
 
 export interface AgentElicitationRequest {
+  id?: string;
   message: string;
   context?: string;
   fields: ElicitationField[];
@@ -166,7 +169,13 @@ export interface AgentError extends Error {
 }
 
 export interface AgentHandlers {
+  interactionResolved?: (id: string) => void;
   error: (error: AgentError) => void;
+  metadata?: (update: {
+    manualName?: boolean;
+    name?: string;
+    removed?: true;
+  }) => void;
   elicitation: (
     request: AgentElicitationRequest
   ) => Promise<AgentElicitationResponse>;
@@ -177,14 +186,17 @@ export interface AgentHandlers {
 }
 
 export interface AgentConnection {
+  older?: () => Promise<{ hasOlder: boolean; updates: AgentUpdate[] }>;
+  hasOlder?: () => boolean;
   authenticate?: (methodId: string) => Promise<void>;
   cancel: (sessionId: string) => Promise<void>;
-  create: (cwd: string) => Promise<AgentSession>;
+  create: (cwd: string, threadId?: string) => Promise<AgentSession>;
   dispose: () => void;
   forkMessage: (
     sessionId: string,
     cwd: string,
-    messageId: string
+    messageId: string,
+    forkId?: string
   ) => Promise<AgentSession>;
   history: (cwd: string) => Promise<AgentHistoryEntry[]>;
   load: (sessionId: string, cwd: string) => Promise<AgentSession>;
@@ -198,6 +210,8 @@ export interface AgentConnection {
     text: string,
     images: PromptImage[]
   ) => Promise<AgentPromptResult>;
+  remove?: () => Promise<void>;
+  rename?: (name: string) => Promise<void>;
   setConfig: (
     sessionId: string,
     configId: string,
@@ -205,7 +219,13 @@ export interface AgentConnection {
   ) => Promise<void>;
 }
 
+export interface AgentConnectionContext {
+  owner?: "host";
+  threadId?: string;
+}
+
 export type AgentConnectionFactory = (
   handlers: AgentHandlers,
-  agentId: AgentId
+  agentId: AgentId,
+  context?: AgentConnectionContext
 ) => AgentConnection;

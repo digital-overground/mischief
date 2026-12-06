@@ -3,6 +3,7 @@ import { copyFileSync, cpSync } from "node:fs";
 import esbuild from "esbuild";
 
 copyFileSync("../shared/theme/tokens.css", "media/theme.css");
+copyFileSync("../shared/webview/webview.css", "media/webview.css");
 cpSync("../shared/theme/fonts", "media/fonts", { recursive: true });
 
 const watch = process.argv.includes("--watch");

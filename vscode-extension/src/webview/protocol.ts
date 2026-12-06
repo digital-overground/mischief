@@ -1,4 +1,4 @@
-import type { AgentStatus } from "../agents/manager";
+import type { AgentStatus } from "../agents/service";
 import type { AgentId } from "../agents/update";
 import type { ProjectsSnapshot } from "../projects/projects";
 import type { PromptImage } from "../threads/model";
@@ -62,6 +62,11 @@ export type HostToWebviewMessage =
       operation: ThreadSessionOperation;
     }
   | { type: "contextItems"; items: string[] }
+  | {
+      type: "hostConnection";
+      state: "connecting" | "connected" | "unreachable";
+      message?: string;
+    }
   | { type: "setAllExpanded"; expanded: boolean }
   | { type: "toggleProjectsMenu" }
   | {
@@ -121,6 +126,7 @@ export type WebviewToHostMessage =
         | "clearPlan"
         | "clearSteering"
         | "retry"
+        | "loadOlder"
         | "draftsConsumed"
         | "authenticate";
     }

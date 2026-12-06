@@ -3,27 +3,21 @@ import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 
 import { requestAgentInstall } from "./agents/install";
-import { AgentManager } from "./agents/manager";
+import type { AgentService } from "./agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "./agents/update";
 import type { AgentId } from "./agents/update";
+import { hostConnectionFactory } from "./host/host-agent-connection";
+import { HostAgentService } from "./host/host-agent-service";
+import { HostClient } from "./host/host-client";
 import { isNonEmpty } from "./present";
-import {
-  ProfileDatabase,
-  stripLegacyThreadAuthentication,
-} from "./profile-database/profile-database";
+import { ProfileDatabase } from "./profile-database/profile-database";
 import { locateWorkspace, Projects } from "./projects/projects";
 import {
   addOnInstallCommand,
   commandExists,
   missingRecommendedAddons,
-  nextSoftwareRequirement,
 } from "./setup";
 import type { SoftwareRequirement } from "./setup";
-import {
-  acpConnectionFactory,
-  probeAgent,
-  unavailableAgent,
-} from "./threads/acp/acp";
 import { magpiAcpExtension } from "./threads/acp/magpi-acp";
 import { Threads } from "./threads/threads/threads";
 import { MischiefView, registerMischiefView } from "./view";
@@ -33,11 +27,8 @@ import type { SetupStep } from "./webview/protocol";
 const ADDONS_OFFERED_KEY = "mischief.addonsOffered";
 const PROJECTS_KEY = "mischief.projects";
 const PROJECTS_VERSION_KEY = "mischief.profileDatabaseProjectsVersion";
-const THREADS_KEY = "mischief.threads";
-const THREADS_VERSION_KEY = "mischief.profileDatabaseThreadsVersion";
 let database: ProfileDatabase | undefined;
 let activeThreads: Threads | undefined;
-let agentManager: AgentManager | undefined;
 
 const defaultAgentSetting = (): AgentId | undefined => {
   const value = vscode.workspace
@@ -47,7 +38,7 @@ const defaultAgentSetting = (): AgentId | undefined => {
 };
 
 const configuredAvailableAgent = (
-  manager: AgentManager
+  manager: AgentService
 ): AgentId | undefined => {
   const agentId = defaultAgentSetting();
   return agentId !== undefined && manager.availableAgents().includes(agentId)
@@ -56,14 +47,14 @@ const configuredAvailableAgent = (
 };
 
 const softwareSetup = (
-  manager: AgentManager,
+  manager: AgentService,
   storage: vscode.Memento
 ): ThreadSetup => {
   let installingAddons = false;
   let waitingFor: SoftwareRequirement | undefined;
   let selectedAgent = defaultAgentSetting();
   const nextRequirement = (): SoftwareRequirement | undefined =>
-    nextSoftwareRequirement(manager.availableAgents().length > 0);
+    manager.availableAgents().length > 0 ? undefined : "agents";
   const prompt = (agentId?: AgentId): SetupStep | undefined => {
     selectedAgent = agentId ?? selectedAgent;
     const requirement = nextRequirement();
@@ -90,7 +81,7 @@ const softwareSetup = (
       return {
         id: "agents",
         message:
-          "At least one Agent ACP is required. Press Enter to choose MagPi, Claude Agent, or Codex to install in Mischief-owned storage. Subsequent updates are automatic.",
+          "At least one Agent ACP is required. Press Enter to choose MagPi, Claude Agent, or Codex to install in Mischief-owned storage. Updates are currently manual.",
       };
     }
     waitingFor = undefined;
@@ -193,64 +184,22 @@ export const activate = async (
     );
     await context.globalState.update(PROJECTS_VERSION_KEY, 1);
   }
-  const previousThreads = context.globalState.get<unknown>(THREADS_KEY);
-  if (context.globalState.get<number>(THREADS_VERSION_KEY, 0) < 1) {
-    await database.importPreviousThreads(previousThreads);
-    await context.globalState.update(THREADS_VERSION_KEY, 1);
-  }
-  const safeThreads = stripLegacyThreadAuthentication(previousThreads);
-  if (safeThreads !== previousThreads) {
-    await context.globalState.update(THREADS_KEY, safeThreads);
-  }
-  const manager = new AgentManager(
-    context.globalStorageUri.fsPath,
-    context.extensionPath,
-    vscode.workspace.getConfiguration("mischief").get<string>("magpiAcpPath"),
-    probeAgent,
-    { log }
+  const hostClient = HostClient.watch();
+  const hostAgents = new HostAgentService(hostClient);
+  context.subscriptions.push({
+    dispose: () => {
+      hostAgents.dispose();
+      hostClient.close();
+    },
+  });
+  const createHostConnection = hostConnectionFactory(hostClient, (agentId) =>
+    agentId === "magpi-acp" ? magpiAcpExtension : undefined
   );
-  agentManager = manager;
-  const warnedCapabilities = new Set<string>();
   const threads = new Threads(
     database,
-    (handlers, agentId) => {
-      try {
-        const launch = manager.launch(agentId);
-        return acpConnectionFactory(
-          launch,
-          log,
-          (capability) => {
-            if (agentId !== "magpi-acp" || warnedCapabilities.has(capability)) {
-              return;
-            }
-            warnedCapabilities.add(capability);
-            void (async () => {
-              const choice = await vscode.window.showWarningMessage(
-                "Update MagPi ACP to enable Fork and Tree in Message history.",
-                "Update instructions"
-              );
-              if (choice === "Update instructions") {
-                await vscode.env.openExternal(
-                  vscode.Uri.parse(
-                    "https://github.com/digital-overground/magpi-acp#installation"
-                  )
-                );
-              }
-            })();
-          },
-          (info) => {
-            manager.connected(agentId, info?.version);
-            void manager.check(agentId);
-          },
-          agentId === "magpi-acp" ? magpiAcpExtension : undefined
-        )(handlers, agentId);
-      } catch (error) {
-        return unavailableAgent(
-          error instanceof Error ? error.message : String(error)
-        )(handlers, agentId);
-      }
-    },
-    configuredAvailableAgent(manager)
+    createHostConnection,
+    configuredAvailableAgent(hostAgents),
+    hostClient
   );
   activeThreads = threads;
   const view = new MischiefView(
@@ -259,12 +208,18 @@ export const activate = async (
     context.extensionUri,
     context.globalState,
     database,
-    softwareSetup(manager, context.globalState),
-    manager
+    softwareSetup(hostAgents, context.globalState),
+    hostAgents
   );
-  manager.onChange((statuses) => {
-    threads.setPreferredAgent(configuredAvailableAgent(manager));
+  hostAgents.onChange((statuses) => {
+    threads.setPreferredAgent(configuredAvailableAgent(hostAgents));
     view.forwardAgentStatuses(statuses);
+  });
+  hostClient.onConnectionChange((status) => {
+    view.forwardHostConnection(status);
+    if (status.state === "connected") {
+      void hostAgents.refresh();
+    }
   });
   context.subscriptions.push(output);
   registerMischiefView(context, view);
@@ -311,14 +266,13 @@ export const activate = async (
         view.configurationChanged();
       }
       if (event.affectsConfiguration("mischief.defaultAgent")) {
-        threads.setPreferredAgent(configuredAvailableAgent(manager));
+        threads.setPreferredAgent(configuredAvailableAgent(hostAgents));
       }
     })
   );
 
   try {
     await view.initialize(folder);
-    manager.startAutoUpdates();
     output.appendLine("Mischief activated");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -330,8 +284,6 @@ export const activate = async (
 export const deactivate = async (): Promise<void> => {
   await activeThreads?.dispose();
   activeThreads = undefined;
-  agentManager?.dispose();
-  agentManager = undefined;
   await database?.dispose();
   database = undefined;
 };

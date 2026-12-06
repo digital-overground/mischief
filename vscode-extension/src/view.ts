@@ -22,9 +22,10 @@ import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import * as vscode from "vscode";
 
 import { requestAgentInstall } from "./agents/install";
-import type { AgentManager, AgentStatus } from "./agents/manager";
+import type { AgentService, AgentStatus } from "./agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "./agents/update";
 import type { AgentId } from "./agents/update";
+import type { HostConnectionStatus } from "./host/host-client";
 import { isDefined, isNonEmpty, isNonZero, isRecord } from "./present";
 import type { ProfileDatabase } from "./profile-database/profile-database";
 import {
@@ -372,6 +373,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
   private readonly database: ProfileDatabase;
   private databaseWorkspaces: string;
   private profileRefresh = Promise.resolve();
+  private hostConnection?: HostConnectionStatus;
   private setupPrompt?: string;
   private setupStep?: SetupStep;
   private setupAgentId?: AgentId;
@@ -380,7 +382,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
   private readonly projects: Projects;
   private readonly storage: Pick<vscode.Memento, "get" | "update">;
   private readonly threads: Threads;
-  private readonly agentManager?: AgentManager;
+  private readonly agentManager?: AgentService;
 
   constructor(
     projects: Projects,
@@ -389,7 +391,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
     storage: Pick<vscode.Memento, "get" | "update">,
     database: ProfileDatabase,
     setup?: ThreadSetup,
-    agentManager?: AgentManager
+    agentManager?: AgentService
   ) {
     this.projects = projects;
     this.threads = threads;
@@ -953,10 +955,27 @@ export class MischiefView implements vscode.WebviewViewProvider {
   }
 
   forwardAgentStatuses(statuses: AgentStatus[]): void {
+    if (
+      this.setupStep?.id === "agents" &&
+      this.setupPrompt === undefined &&
+      (this.agentManager?.availableAgents().length ?? 0) > 0
+    ) {
+      this.setupStep = this.setup?.prompt();
+      this.render();
+    }
     const postMessage = this.view?.webview.postMessage.bind(this.view.webview);
     void postMessage?.({
       agents: statuses,
       type: "agents",
+    } satisfies HostToWebviewMessage);
+  }
+
+  forwardHostConnection(status: HostConnectionStatus): void {
+    this.hostConnection = { ...status };
+    const postMessage = this.view?.webview.postMessage.bind(this.view.webview);
+    void postMessage?.({
+      ...status,
+      type: "hostConnection",
     } satisfies HostToWebviewMessage);
   }
 
@@ -1368,6 +1387,10 @@ export class MischiefView implements vscode.WebviewViewProvider {
     }
     if (data.type === "retry") {
       void MischiefView.run(this.threads.retry());
+      return true;
+    }
+    if (data.type === "loadOlder") {
+      void MischiefView.run(this.threads.loadOlder());
       return true;
     }
     if (
@@ -1869,6 +1892,12 @@ export class MischiefView implements vscode.WebviewViewProvider {
     }
     const { webview } = this.view;
     const postMessage = webview.postMessage.bind(webview);
+    if (this.hostConnection) {
+      void postMessage({
+        ...this.hostConnection,
+        type: "hostConnection",
+      } satisfies HostToWebviewMessage);
+    }
     return postMessage({
       agentIcons: Object.fromEntries(
         AGENT_IDS.map((id) => [
