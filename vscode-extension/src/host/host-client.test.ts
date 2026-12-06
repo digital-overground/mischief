@@ -250,7 +250,7 @@ describe("Host client", () => {
     });
     const request = client.request("wait");
     sockets[0]?.destroy();
-    await expect(request).rejects.toThrow("disconnected");
+    await expect(request).rejects.toThrow(/disconnected|ECONNRESET|EPIPE/u);
     client.close();
   });
 

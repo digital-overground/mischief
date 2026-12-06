@@ -2449,7 +2449,7 @@ describe("view provider", () => {
   });
 
   test("opens a content-width Workspace menu from its clickable header", () => {
-    const css = readFileSync("media/webview.css", "utf-8");
+    const css = readFileSync("../shared/webview/webview.css", "utf-8");
     const flyout = /\.projects-menu \{[^}]*\}/u.exec(css)?.[0];
 
     expect(flyout).toContain("width: max-content;");
@@ -2462,7 +2462,7 @@ describe("view provider", () => {
   });
 
   test("uses transparent monospace headers and a clear Thread divider", () => {
-    const css = readFileSync("media/webview.css", "utf-8");
+    const css = readFileSync("../shared/webview/webview.css", "utf-8");
     const headers = /#thread-header,\s*#workspace-header \{[^}]*\}/u.exec(
       css
     )?.[0];
@@ -2480,7 +2480,7 @@ describe("view provider", () => {
   });
 
   test("connects left-aligned user bubbles to boxed Agent responses", () => {
-    const css = readFileSync("media/webview.css", "utf-8");
+    const css = readFileSync("../shared/webview/webview.css", "utf-8");
     const rail = /\.conversation-turn::before \{[^}]*\}/u.exec(css)?.[0] ?? "";
     const user = /\.entry\.user \{[^}]*\}/u.exec(css)?.[0] ?? "";
     const userBody = /\.entry\.user \.body \{[^}]*\}/u.exec(css)?.[0] ?? "";
@@ -2544,7 +2544,7 @@ describe("view provider", () => {
   });
 
   test("styles both Workspace lists like neutral menus with indented Threads", () => {
-    const css = readFileSync("media/webview.css", "utf-8");
+    const css = readFileSync("../shared/webview/webview.css", "utf-8");
     const list = /\.workspace-list \{[^}]*\}/u.exec(css)?.[0];
     const selected = /\.workspace-list \.row\.selected \{[^}]*\}/u.exec(
       css
@@ -2557,7 +2557,7 @@ describe("view provider", () => {
   });
 
   test("keeps the attachment preview close icon compact", () => {
-    const css = readFileSync("media/webview.css", "utf-8");
+    const css = readFileSync("../shared/webview/webview.css", "utf-8");
     const icon = /\.image-preview-close-icon \{[^}]*\}/u.exec(css)?.[0];
 
     expect(icon).toContain("width: 16px;");
@@ -2565,14 +2565,14 @@ describe("view provider", () => {
   });
 
   test("caps composer height relative to a short webview", () => {
-    const css = readFileSync("media/webview.css", "utf-8");
+    const css = readFileSync("../shared/webview/webview.css", "utf-8");
     const composerRule = /#composer \{[\s\S]*?\n\}/u.exec(css)?.[0];
 
     expect(composerRule).toContain("max-height: min(400px, 45vh);");
   });
 
   test("greys the Workspace row and hides its actions while closing", () => {
-    const css = readFileSync("media/webview.css", "utf-8");
+    const css = readFileSync("../shared/webview/webview.css", "utf-8");
     expect({
       actionsHidden:
         /\.workspace-row\.closing > \.icon\s*\{\s*display: none;/u.test(css),
