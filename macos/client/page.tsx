@@ -12,26 +12,26 @@ import { createRoot } from "react-dom/client";
 import {
   elicitationInteraction,
   permissionInteraction,
-} from "../shared/acp/interactions";
+} from "../../shared/acp/interactions";
 import {
   reduceTranscriptUpdate,
   translateTranscriptUpdate,
-} from "../shared/acp/transcript";
-import agentConfig from "../shared/agents/config.json";
-import { SvgIcon } from "../shared/icons/icon";
-import { ConfigControl } from "../shared/webview/config-control";
+} from "../../shared/acp/transcript";
+import agentConfig from "../../shared/agents/config.json";
+import { SvgIcon } from "../../shared/icons/icon";
+import { ConfigControl } from "../../shared/webview/config-control";
 import {
   Interaction,
   InteractionQuestion,
   respondToElicitation,
-} from "../shared/webview/thread/interaction";
+} from "../../shared/webview/thread/interaction";
 import type {
   ThreadInteraction,
   ThreadInteractionResponse,
-} from "../shared/webview/thread/types";
-import type { TranscriptAction } from "../shared/webview/transcript/actions";
-import { Transcript } from "../shared/webview/transcript/transcript";
-import type { RenderedTranscriptItem } from "../shared/webview/transcript/types";
+} from "../../shared/webview/thread/types";
+import type { TranscriptAction } from "../../shared/webview/transcript/actions";
+import { Transcript } from "../../shared/webview/transcript/transcript";
+import type { RenderedTranscriptItem } from "../../shared/webview/transcript/types";
 
 type AgentId = keyof typeof agentConfig;
 const isAgentId = (value: string): value is AgentId =>
@@ -700,13 +700,10 @@ const App = (): React.JSX.Element => {
     () =>
       (library?.workspaces ?? []).map((workspace) => ({
         ...workspace,
-        threads: [
-          ...workspace.threads.filter((thread) => thread.owner !== "host"),
-          ...hostThreads
-            .filter((thread) => thread.workspace === workspace.path)
-            .map((thread) => ({ ...thread, owner: "host" as const }))
-            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-        ],
+        threads: hostThreads
+          .filter((thread) => thread.workspace === workspace.path)
+          .map((thread) => ({ ...thread, owner: "host" as const }))
+          .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
       })),
     [hostThreads, library]
   );

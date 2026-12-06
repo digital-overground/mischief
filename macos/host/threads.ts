@@ -1,26 +1,15 @@
-/* oxlint-disable no-await-in-loop, promise/prefer-await-to-then, promise/prefer-await-to-callbacks -- queued prompts must run sequentially; synchronous ACP events dispatch durable async work; Thread writes are serialized */
+/* oxlint-disable no-await-in-loop, promise/prefer-await-to-then, promise/prefer-await-to-callbacks -- queued prompts must run sequentially; synchronous ACP events dispatch durable async work */
 import { randomUUID } from "node:crypto";
-import {
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
 import path from "node:path";
 
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 
-import {
-  isAgentId,
-  parseThreadRecord,
-  THREAD_UUID_PATTERN,
-} from "../shared/threads/record.js";
-import type { AgentId, ThreadRecord } from "../shared/threads/record.js";
-import type { HostAcpEvent } from "./host-acp-manager.js";
+import { isAgentId, THREAD_UUID_PATTERN } from "../../shared/threads/record.js";
+import type { ThreadRecord } from "../../shared/threads/record.js";
+import type { HostAcpEvent } from "./acp-manager.js";
+import { HostThreadStore } from "./thread-store.js";
 
-export type HostThreadRecord = ThreadRecord & { agentId: AgentId };
+export type HostThreadRecord = ThreadRecord;
 type HostThreadSession = HostThreadRecord & {
   configOptions?: unknown[] | null;
   operations?: HostOperations;
@@ -51,6 +40,7 @@ interface HostAcpSession {
 
 interface HostThreadAcp {
   cancel: (agentId: string, sessionId: string) => Promise<void>;
+  release?: (agentId: string, sessionId: string) => void;
   create: (agentId: string, cwd: string) => Promise<HostAcpSession>;
   forkMessage?: (
     agentId: string,
@@ -81,18 +71,10 @@ interface HostThreadAcp {
   ) => Promise<void>;
 }
 
-const parse = (source: string): HostThreadRecord => {
-  const record = parseThreadRecord(source);
-  if (record.agentId === undefined) {
-    throw new Error("Host Thread record has no Agent");
-  }
-  return { ...record, agentId: record.agentId };
-};
-
 /** Owns durable Thread identity and maps it to the Host's ACP sessions. */
 export class HostThreads {
   private readonly acp: HostThreadAcp;
-  private readonly directory: string;
+  private readonly store: HostThreadStore;
   private readonly emit: (message: unknown) => void;
   private readonly active = new Set<string>();
   private readonly cancelled = new Set<string>();
@@ -105,14 +87,13 @@ export class HostThreads {
   private readonly records = new Map<string, HostThreadRecord>();
   // shortcut: transcript snapshots are in memory until durable transcript storage is introduced.
   private readonly transcripts = new Map<string, HostAcpEvent[]>();
-  private readonly writes = new Map<string, Promise<void>>();
 
   private constructor(
-    directory: string,
+    store: HostThreadStore,
     acp: HostThreadAcp,
     emit: (message: unknown) => void
   ) {
-    this.directory = directory;
+    this.store = store;
     this.acp = acp;
     this.emit = emit;
   }
@@ -122,41 +103,26 @@ export class HostThreads {
     acp: HostThreadAcp,
     emit: (message: unknown) => void
   ): Promise<HostThreads> {
-    const directory = path.join(profilePath, "profile-db-v1", "threads");
-    await mkdir(directory, { mode: 0o700, recursive: true });
-    const threads = new HostThreads(directory, acp, emit);
-    const names = await readdir(directory);
-    const files = names.filter((name) => name.endsWith(".json"));
-    const records = await Promise.all(
-      files.map(async (name) => {
-        const source = await readFile(path.join(directory, name), "utf-8");
-        if (source.length > 8 * 1024 * 1024) {
-          throw new Error("Host Thread record is too large");
-        }
-        return { name, record: parse(source) };
-      })
-    );
-    for (const { name, record } of records) {
-      if (name !== `${record.id}.json` || threads.records.has(record.id)) {
-        throw new Error("Invalid Host Thread filename");
+    const store = await HostThreadStore.open(profilePath);
+    try {
+      const threads = new HostThreads(store, acp, emit);
+      for (const record of store.all()) {
+        threads.records.set(record.id, record);
       }
-      threads.records.set(record.id, record);
-    }
-    await Promise.all(
-      records
-        .map(({ record }) => record)
-        .filter(
-          (record) => record.status === "running" || record.status === "waiting"
-        )
-        .map(async (record) => {
+      for (const record of threads.records.values()) {
+        if (record.status === "running" || record.status === "waiting") {
           await threads.update(
             record,
             "error",
             "Host stopped during an active turn"
           );
-        })
-    );
-    return threads;
+        }
+      }
+      return threads;
+    } catch (error) {
+      store.close();
+      throw error;
+    }
   }
 
   snapshot(): HostThreadSession[] {
@@ -171,6 +137,7 @@ export class HostThreads {
       .map(([threadId]) => this.queueSnapshot(threadId));
   }
 
+  // oxlint-disable-next-line eslint/require-await -- preserve async rejection for synchronous SQLite writes.
   async adopt(
     agentId: string,
     workspace: string,
@@ -197,6 +164,13 @@ export class HostThreads {
       }
       return { ...existing };
     }
+    if (
+      [...this.records.values()].some(
+        (record) => record.agentId === agentId && record.sessionId === sessionId
+      )
+    ) {
+      throw new Error("Agent session is already owned by a Host Thread");
+    }
     const now = new Date().toISOString();
     const record: HostThreadRecord = {
       agentId,
@@ -211,8 +185,8 @@ export class HostThreads {
       workspace,
       writtenAt: Date.now(),
     };
+    this.store.save(record);
     this.records.set(threadId, record);
-    await this.write(record);
     this.changed();
     return { ...record };
   }
@@ -245,8 +219,8 @@ export class HostThreads {
     if (this.records.has(record.id)) {
       throw new Error(`Thread already exists: ${record.id}`);
     }
+    this.store.save(record);
     this.records.set(record.id, record);
-    await this.write(record);
     this.changed();
     try {
       const session = await this.acp.create(agentId, workspace);
@@ -335,7 +309,7 @@ export class HostThreads {
       workspace: source.workspace,
       writtenAt: Date.now(),
     };
-    await this.write(record);
+    this.store.save(record);
     this.records.set(forkId, record);
     this.rememberSession(forkId, session);
     this.loaded.add(forkId);
@@ -355,10 +329,15 @@ export class HostThreads {
     this.emit({ name, threadId, type: "threadRenamed" });
   }
 
-  async remove(threadId: string): Promise<void> {
+  // oxlint-disable-next-line typescript/promise-function-async -- SQLite deletion is synchronous; retain the public Promise API.
+  remove(threadId: string): Promise<void> {
     const record = this.require(threadId);
     if (this.active.has(threadId) || record.status === "waiting") {
       throw new Error("Stop the Thread before removing it");
+    }
+    this.store.remove(threadId);
+    if (record.sessionId !== undefined) {
+      this.acp.release?.(record.agentId, record.sessionId);
     }
     this.records.delete(threadId);
     this.loaded.delete(threadId);
@@ -366,9 +345,9 @@ export class HostThreads {
     this.operations.delete(threadId);
     this.queues.delete(threadId);
     this.transcripts.delete(threadId);
-    await rm(path.join(this.directory, `${threadId}.json`), { force: true });
     this.changed();
     this.emit({ threadId, type: "threadRemoved" });
+    return Promise.resolve();
   }
 
   async retry(threadId: string): Promise<void> {
@@ -738,6 +717,7 @@ export class HostThreads {
     }
   }
 
+  // oxlint-disable-next-line eslint/require-await -- callers await persisted status, including write errors.
   private async update(
     record: HostThreadRecord,
     status: HostThreadRecord["status"],
@@ -751,31 +731,8 @@ export class HostThreads {
     } else {
       record.error = error;
     }
-    await this.write(record);
+    this.store.save(record);
     this.changed();
-  }
-
-  private async write(record: HostThreadRecord): Promise<void> {
-    const target = path.join(this.directory, `${record.id}.json`);
-    const source = JSON.stringify(record);
-    const previous = this.writes.get(record.id) ?? Promise.resolve();
-    const next = previous.then(async () => {
-      const temporary = `${target}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temporary, source, { mode: 0o600 });
-        await rename(temporary, target);
-      } finally {
-        await rm(temporary, { force: true });
-      }
-    });
-    this.writes.set(record.id, next);
-    try {
-      await next;
-    } finally {
-      if (this.writes.get(record.id) === next) {
-        this.writes.delete(record.id);
-      }
-    }
   }
 
   private queueSnapshot(threadId: string): unknown {

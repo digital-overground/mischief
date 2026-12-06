@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import Module from "node:module";
+
+const cssFile = new URL("../media/webview.css", import.meta.url);
+const cssStats = await lstat(cssFile);
+assert.ok(cssStats.isFile(), "Webview CSS must be a packaged file");
+assert.deepEqual(
+  await readFile(cssFile),
+  await readFile(new URL("../../shared/webview/webview.css", import.meta.url))
+);
 
 const theme = await readFile(new URL("../media/theme.css", import.meta.url));
 assert.deepEqual(

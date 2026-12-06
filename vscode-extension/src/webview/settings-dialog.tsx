@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import type { AgentStatus } from "../agents/manager";
+import type { AgentStatus } from "../agents/service";
 import { isAgentId } from "../agents/update";
 import type { AgentId } from "../agents/update";
 import { AgentIcon } from "./agent-icon";

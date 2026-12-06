@@ -16,22 +16,23 @@ import {
 import { connect, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { describe, test } from "vitest";
 
-import { writeClient } from "./host-output.js";
+import { writeClient } from "../output.js";
 
 const binary = new URL(
-  "dist/Mischief.app/Contents/Resources/node",
+  "../../dist/Mischief.app/Contents/Resources/node",
   import.meta.url
 ).pathname;
 const script = new URL(
-  "dist/Mischief.app/Contents/Resources/Host.mjs",
+  "../../dist/Mischief.app/Contents/Resources/Host.mjs",
   import.meta.url
 ).pathname;
 const app = new URL(
-  "dist/Mischief.app/Contents/MacOS/Mischief",
+  "../../dist/Mischief.app/Contents/MacOS/Mischief",
   import.meta.url
 ).pathname;
 const waitForExit = async (child: ChildProcess): Promise<unknown> => {
@@ -125,25 +126,32 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 `
       );
       const now = new Date().toISOString();
-      await mkdir(path.join(profile, "profile-db-v1/threads"), {
-        recursive: true,
-      });
-      await writeFile(
-        path.join(profile, "profile-db-v1/threads", `${threadId}.json`),
-        JSON.stringify({
-          agentId: "magpi-acp",
-          createdAt: now,
-          id: threadId,
-          name: "UI smoke Thread",
-          owner: "host",
-          sessionId: "ui-session",
-          status: "idle",
-          updatedAt: now,
-          version: 1,
-          workspace,
-          writtenAt: Date.now(),
-        })
+      await mkdir(profile, { recursive: true });
+      const threadDatabase = new DatabaseSync(
+        path.join(profile, "threads.sqlite")
       );
+      threadDatabase.exec(
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, record TEXT NOT NULL)"
+      );
+      threadDatabase
+        .prepare("INSERT INTO threads (id, record) VALUES (?, ?)")
+        .run(
+          threadId,
+          JSON.stringify({
+            agentId: "magpi-acp",
+            createdAt: now,
+            id: threadId,
+            name: "UI smoke Thread",
+            owner: "host",
+            sessionId: "ui-session",
+            status: "idle",
+            updatedAt: now,
+            version: 1,
+            workspace,
+            writtenAt: Date.now(),
+          })
+        );
+      threadDatabase.close();
       await mkdir(path.join(root, "workspaces"));
       await writeFile(
         path.join(
@@ -271,12 +279,12 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 
   test("packages the shared extension theme and companion styles", async () => {
     const resources = new URL(
-      "dist/Mischief.app/Contents/Resources/",
+      "../../dist/Mischief.app/Contents/Resources/",
       import.meta.url
     );
     const theme = await readFile(new URL("theme.css", resources), "utf-8");
     const source = await readFile(
-      new URL("../shared/theme/tokens.css", import.meta.url),
+      new URL("../../../shared/theme/tokens.css", import.meta.url),
       "utf-8"
     );
     const html = await readFile(new URL("index.html", resources), "utf-8");
@@ -290,7 +298,9 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
       ].map(async (font) => {
         const [packaged, original] = await Promise.all([
           readFile(new URL(`fonts/${font}`, resources)),
-          readFile(new URL(`../shared/theme/fonts/${font}`, import.meta.url)),
+          readFile(
+            new URL(`../../../shared/theme/fonts/${font}`, import.meta.url)
+          ),
         ]);
         assert.deepEqual(packaged, original);
       })
@@ -318,7 +328,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
         assert.equal(await waitForExit(child), 0);
         const installed = path.join(root, "Host");
         const resources = new URL(
-          "dist/Mischief.app/Contents/Resources/",
+          "../../dist/Mischief.app/Contents/Resources/",
           import.meta.url
         );
         await Promise.all(
@@ -443,8 +453,12 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
         await launchApp();
         const firstPid = await waitForPid(Date.now() + 5000);
         process.kill(firstPid, 0);
+        const installedScript = path.join(root, "Host", "Host.mjs");
+        const installedBefore = await stat(installedScript);
         await launchApp();
         assert.equal(await waitForPid(Date.now() + 5000), firstPid);
+        const installedAfter = await stat(installedScript);
+        assert.equal(installedAfter.ino, installedBefore.ino);
         const plist = await stat(plistPath);
         assert.equal(plist.mode % 0o1000, 0o600);
       } finally {

@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, test } from "vitest";
 
-import { HostAgentInstaller } from "./host-agent-installer";
+import { HostAgentInstaller } from "../agent-installer";
 
 const roots: string[] = [];
 
@@ -21,6 +21,7 @@ describe("Host Agent installer", () => {
     const root = await mkdtemp(path.join(tmpdir(), "mischief-host-agent-"));
     roots.push(root);
     const installed: string[] = [];
+    const prefixes: boolean[] = [];
     const probed: string[] = [];
     const installer = new HostAgentInstaller(root, {
       probe: async (launch) => {
@@ -33,6 +34,7 @@ describe("Host Agent installer", () => {
         }
         const spec = args.at(-1) ?? "";
         installed.push(spec);
+        prefixes.push(args[args.indexOf("--prefix") + 1] === cwd);
         const directory = path.join(
           cwd,
           "node_modules/@agentclientprotocol/codex-acp"
@@ -66,10 +68,12 @@ describe("Host Agent installer", () => {
         "utf-8"
       ),
       installed,
+      installsIntoStaging: prefixes[0],
       probedInStaging: probed[0]?.includes(".staging-"),
     }).toStrictEqual({
       active: '{"version":"2.1.1"}',
       installed: ["@agentclientprotocol/codex-acp@2.1.1"],
+      installsIntoStaging: true,
       probedInStaging: true,
     });
     await expect(installer.status()).resolves.toContainEqual({

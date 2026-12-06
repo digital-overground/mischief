@@ -4,20 +4,8 @@ import type { FSWatcher } from "node:fs";
 import { mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import {
-  isThreadData,
-  parseThreadRecord as parseSharedThreadRecord,
-} from "../../../shared/threads/record";
-import type {
-  ThreadData,
-  ThreadRecord as SharedThreadRecord,
-} from "../../../shared/threads/record";
-import { LEGACY_THREAD_AGENT } from "../agents/update";
 import { isNonEmpty, isRecord } from "../present";
-import type { PromptImage } from "../threads/model";
 
-const MAX_RETRY_IMAGE_BYTES = 20_000_000;
-const MAX_RETRY_RECORD_BYTES = 21_000_000;
 const MAX_PATH_LENGTH = 32_768;
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 const POLL_INTERVAL_MS = 1000;
@@ -33,9 +21,6 @@ export interface DatabaseWorkspace extends WorkspaceLocation {
   readonly status: "active" | "inactive";
 }
 
-// Old records without an Agent belong to MagPi.
-export type DatabaseThread = ThreadData;
-
 export interface DatabaseSelection {
   readonly workspace: string;
   readonly threadId?: string;
@@ -44,7 +29,6 @@ export interface DatabaseSelection {
 
 export interface ProfileDatabaseSnapshot {
   readonly selections: readonly DatabaseSelection[];
-  readonly threads: readonly DatabaseThread[];
   readonly workspaces: readonly DatabaseWorkspace[];
 }
 
@@ -58,16 +42,6 @@ interface DeactivateWorkspaceChange {
   readonly type: "deactivateWorkspace";
 }
 
-interface PutThreadChange {
-  readonly thread: DatabaseThread;
-  readonly type: "putThread";
-}
-
-interface RemoveThreadChange {
-  readonly id: string;
-  readonly type: "removeThread";
-}
-
 interface SelectThreadChange extends DatabaseSelection {
   readonly type: "selectThread";
 }
@@ -75,8 +49,6 @@ interface SelectThreadChange extends DatabaseSelection {
 export type ProfileDatabaseChange =
   | ActivateWorkspaceChange
   | DeactivateWorkspaceChange
-  | PutThreadChange
-  | RemoveThreadChange
   | SelectThreadChange;
 
 export interface ProfileDatabaseOptions {
@@ -91,8 +63,6 @@ interface WorkspaceRecord extends DatabaseWorkspace {
   readonly writtenAt: number;
 }
 
-type ThreadRecord = SharedThreadRecord;
-
 interface SelectionRecord extends DatabaseSelection {
   readonly version: 1;
   readonly writtenAt: number;
@@ -100,7 +70,6 @@ interface SelectionRecord extends DatabaseSelection {
 
 const EMPTY_SNAPSHOT: ProfileDatabaseSnapshot = Object.freeze({
   selections: Object.freeze([]),
-  threads: Object.freeze([]),
   workspaces: Object.freeze([]),
 });
 
@@ -119,52 +88,12 @@ const isWorkspaceLocation = (value: unknown): value is WorkspaceLocation =>
   isAbsolutePath(value.path) &&
   (value.projectRoot === undefined || isAbsolutePath(value.projectRoot));
 
-const isRetryImages = (value: unknown): value is PromptImage[] => {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 10) {
-    return false;
-  }
-  let size = 0;
-  return value.every((image: unknown) => {
-    if (
-      !isRecord(image) ||
-      typeof image.data !== "string" ||
-      typeof image.mimeType !== "string" ||
-      !/^[A-Za-z\d+/]*={0,2}$/u.test(image.data) ||
-      !["image/gif", "image/jpeg", "image/png", "image/webp"].includes(
-        image.mimeType
-      )
-    ) {
-      return false;
-    }
-    size += image.data.length;
-    return size <= MAX_RETRY_IMAGE_BYTES;
-  });
-};
-
 const copyWorkspace = (workspace: DatabaseWorkspace): DatabaseWorkspace => ({
   path: workspace.path,
   ...(isNonEmpty(workspace.projectRoot)
     ? { projectRoot: workspace.projectRoot }
     : {}),
   status: workspace.status,
-});
-
-const copyThread = (thread: DatabaseThread): DatabaseThread => ({
-  agentId: thread.agentId ?? LEGACY_THREAD_AGENT,
-  createdAt: thread.createdAt,
-  ...(thread.error === undefined ? {} : { error: thread.error }),
-  id: thread.id,
-  ...(thread.manualName === undefined ? {} : { manualName: thread.manualName }),
-  name: thread.name,
-  ...(thread.owner === undefined ? {} : { owner: thread.owner }),
-  ...(thread.retryText === undefined ? {} : { retryText: thread.retryText }),
-  ...(thread.retryHasImages === true ? { retryHasImages: true } : {}),
-  ...(thread.sessionId === undefined ? {} : { sessionId: thread.sessionId }),
-  status: thread.status,
-  ...(thread.unread === undefined ? {} : { unread: thread.unread }),
-  updatedAt: thread.updatedAt,
-  ...(thread.usage ? { usage: { ...thread.usage } } : {}),
-  workspace: thread.workspace,
 });
 
 const copySelection = (selection: DatabaseSelection): DatabaseSelection => ({
@@ -181,30 +110,6 @@ const parseJson = (source: string): unknown => {
   } catch {
     return undefined;
   }
-};
-
-export const stripLegacyThreadAuthentication = (value: unknown): unknown => {
-  if (
-    !isRecord(value) ||
-    !Array.isArray(value.threads) ||
-    !value.threads.some(
-      (thread: unknown) =>
-        isRecord(thread) && Object.hasOwn(thread, "authentication")
-    )
-  ) {
-    return value;
-  }
-  return {
-    ...value,
-    threads: value.threads.map((entry: unknown) => {
-      if (!isRecord(entry) || !Object.hasOwn(entry, "authentication")) {
-        return entry;
-      }
-      const thread = { ...entry };
-      delete thread.authentication;
-      return thread;
-    }),
-  };
 };
 
 const parseWorkspaceRecord = (source: string): WorkspaceRecord | undefined => {
@@ -229,30 +134,6 @@ const parseWorkspaceRecord = (source: string): WorkspaceRecord | undefined => {
     version: 1,
     writtenAt: Number(value.writtenAt),
   };
-};
-
-const parseThreadRecord = (source: string): ThreadRecord | undefined => {
-  try {
-    const value = parseSharedThreadRecord(source);
-    return { ...copyThread(value), version: 1, writtenAt: value.writtenAt };
-  } catch {
-    return undefined;
-  }
-};
-
-const parsePreviousThread = (value: unknown): DatabaseThread | undefined => {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  const candidate = {
-    ...value,
-    status: isNonEmpty(
-      typeof value.error === "string" ? value.error : undefined
-    )
-      ? "error"
-      : "idle",
-  };
-  return isThreadData(candidate) ? copyThread(candidate) : undefined;
 };
 
 const parseSelectionRecord = (source: string): SelectionRecord | undefined => {
@@ -322,14 +203,6 @@ const mergeRecords = <T extends { readonly writtenAt: number }>(
 const pathKey = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
 
-const freezeThread = (thread: DatabaseThread): DatabaseThread => {
-  const copy = copyThread(thread);
-  if (copy.usage) {
-    Object.freeze(copy.usage);
-  }
-  return Object.freeze(copy);
-};
-
 export class ProfileDatabase {
   private readonly currentWorkspace?: string;
   private readonly instanceId: string;
@@ -344,9 +217,6 @@ export class ProfileDatabase {
   private operationTail: Promise<void> = Promise.resolve();
   private selectionRecords = new Map<string, SelectionRecord>();
   private readonly selectionsDirectory: string;
-  private readonly retryImagesDirectory: string;
-  private threadRecords = new Map<string, ThreadRecord>();
-  private readonly threadsDirectory: string;
   private workspaceRecords = new Map<string, WorkspaceRecord>();
   private readonly workspacesDirectory: string;
   private currentSnapshot = EMPTY_SNAPSHOT;
@@ -356,17 +226,13 @@ export class ProfileDatabase {
     instanceId: string,
     log: (message: string) => void,
     workspacesDirectory: string,
-    threadsDirectory: string,
-    selectionsDirectory: string,
-    retryImagesDirectory: string
+    selectionsDirectory: string
   ) {
     this.currentWorkspace = currentWorkspace;
     this.instanceId = instanceId;
     this.log = log;
     this.workspacesDirectory = workspacesDirectory;
-    this.threadsDirectory = threadsDirectory;
     this.selectionsDirectory = selectionsDirectory;
-    this.retryImagesDirectory = retryImagesDirectory;
   }
 
   static async open(options: ProfileDatabaseOptions): Promise<ProfileDatabase> {
@@ -390,33 +256,21 @@ export class ProfileDatabase {
       "profile-db-v1"
     );
     const workspacesDirectory = path.join(databaseDirectory, "workspaces");
-    const threadsDirectory = path.join(databaseDirectory, "threads");
     const selectionsDirectory = path.join(databaseDirectory, "selections");
-    const retryImagesDirectory = path.join(databaseDirectory, "retry-images");
     await Promise.all(
-      [
-        workspacesDirectory,
-        threadsDirectory,
-        selectionsDirectory,
-        retryImagesDirectory,
-      ].map(async (directory) => await mkdir(directory, { recursive: true }))
+      [workspacesDirectory, selectionsDirectory].map(
+        async (directory) => await mkdir(directory, { recursive: true })
+      )
     );
     const database = new ProfileDatabase(
       options.currentWorkspace,
       options.instanceId,
       options.log,
       workspacesDirectory,
-      threadsDirectory,
-      selectionsDirectory,
-      retryImagesDirectory
+      selectionsDirectory
     );
-    await database.scrubStoredAuthentication();
     await database.refresh();
-    for (const directory of [
-      workspacesDirectory,
-      threadsDirectory,
-      selectionsDirectory,
-    ]) {
+    for (const directory of [workspacesDirectory, selectionsDirectory]) {
       try {
         const watcher = watch(directory, () => {
           if (database.watchTimer !== undefined) {
@@ -449,53 +303,6 @@ export class ProfileDatabase {
 
   snapshot(): ProfileDatabaseSnapshot {
     return this.currentSnapshot;
-  }
-
-  async readRetryImages(workspace: string, id: string): Promise<PromptImage[]> {
-    this.requireRetryOwner(workspace, id);
-    let source: string;
-    try {
-      source = await readBounded(
-        this.retryFilename(id),
-        MAX_RETRY_RECORD_BYTES
-      );
-    } catch (error) {
-      if (isRecord(error) && error.code === "ENOENT") {
-        throw new Error(
-          "Saved retry images are missing; reattach them before retrying",
-          {
-            cause: error,
-          }
-        );
-      }
-      throw error;
-    }
-    const images = parseJson(source);
-    if (!isRetryImages(images)) {
-      throw new Error(
-        "Saved retry images are invalid; reattach them before retrying"
-      );
-    }
-    return images;
-  }
-
-  async saveRetryImages(
-    workspace: string,
-    id: string,
-    images: PromptImage[]
-  ): Promise<void> {
-    await this.serialize(async () => {
-      this.requireRetryOwner(workspace, id);
-      const filename = this.retryFilename(id);
-      if (images.length === 0) {
-        await rm(filename, { force: true });
-      } else {
-        if (!isRetryImages(images)) {
-          throw new TypeError("Invalid retry images");
-        }
-        await this.replace(filename, images);
-      }
-    });
   }
 
   onChange(listener: () => void): () => void {
@@ -542,37 +349,6 @@ export class ProfileDatabase {
       return;
     }
 
-    if (change.type === "putThread") {
-      if (!isThreadData(change.thread)) {
-        throw new TypeError("Thread is invalid");
-      }
-      this.requireThreadOwner(change.thread.workspace);
-      const current = this.threadRecords.get(change.thread.id);
-      if (current && current.workspace !== change.thread.workspace) {
-        throw new Error("A Thread cannot move to another Workspace");
-      }
-      await this.putThread(change.thread);
-      return;
-    }
-
-    if (change.type === "removeThread") {
-      if (!UUID_PATTERN.test(change.id)) {
-        throw new TypeError("Thread ID is invalid");
-      }
-      const current = this.threadRecords.get(change.id);
-      if (!current) {
-        return;
-      }
-      this.requireThreadOwner(current.workspace);
-      await rm(path.join(this.threadsDirectory, `${change.id}.json`), {
-        force: true,
-      });
-      this.threadRecords.delete(change.id);
-      this.updateSnapshot();
-      await rm(this.retryFilename(change.id), { force: true });
-      return;
-    }
-
     if (!isAbsolutePath(change.workspace)) {
       throw new TypeError("Selection Workspace is invalid");
     }
@@ -585,59 +361,15 @@ export class ProfileDatabase {
     ) {
       throw new TypeError("Focus request ID is invalid");
     }
-    if (!isNonEmpty(change.threadId)) {
-      this.requireThreadOwner(change.workspace);
-    }
-    const thread = isNonEmpty(change.threadId)
-      ? this.threadRecords.get(change.threadId)
-      : undefined;
-    if (isNonEmpty(change.threadId) && thread?.workspace !== change.workspace) {
-      throw new Error("Selected Thread does not belong to the Workspace");
+    if (
+      !isNonEmpty(change.threadId) &&
+      change.workspace !== this.currentWorkspace
+    ) {
+      throw new Error(
+        "Only the owning Workspace Instance can clear its Thread selection"
+      );
     }
     await this.putSelection(change);
-  }
-
-  async importPreviousThreads(value: unknown): Promise<void> {
-    await this.serialize(async () => {
-      await this.importPreviousThreadsChange(value);
-    });
-  }
-
-  private async importPreviousThreadsChange(value: unknown): Promise<void> {
-    if (!isRecord(value) || !Array.isArray(value.threads)) {
-      return;
-    }
-    const threads = [
-      ...new Map(
-        value.threads
-          .map(parsePreviousThread)
-          .filter((thread): thread is DatabaseThread => Boolean(thread))
-          .map((thread) => [thread.id, thread])
-      ).values(),
-    ].filter((thread) => !this.threadRecords.has(thread.id));
-    await Promise.all(
-      threads.map(async (thread) => {
-        await this.putThread(thread);
-      })
-    );
-
-    if (!isRecord(value.selected)) {
-      return;
-    }
-    const selections = Object.entries(value.selected).flatMap(
-      ([workspace, threadId]) =>
-        !this.selectionRecords.has(workspace) &&
-        isAbsolutePath(workspace) &&
-        typeof threadId === "string" &&
-        this.threadRecords.get(threadId)?.workspace === workspace
-          ? [{ threadId, workspace }]
-          : []
-    );
-    await Promise.all(
-      selections.map(async (selection) => {
-        await this.putSelection(selection);
-      })
-    );
   }
 
   async dispose(): Promise<void> {
@@ -681,26 +413,6 @@ export class ProfileDatabase {
     }
   }
 
-  private requireThreadOwner(workspace: string): void {
-    if (workspace !== this.currentWorkspace) {
-      throw new Error("Only the owning Workspace Instance can write Threads");
-    }
-  }
-
-  private requireRetryOwner(workspace: string, id: string): void {
-    this.requireThreadOwner(workspace);
-    if (
-      !UUID_PATTERN.test(id) ||
-      this.threadRecords.get(id)?.workspace !== workspace
-    ) {
-      throw new Error("Unknown Thread for retry images");
-    }
-  }
-
-  private retryFilename(id: string): string {
-    return path.join(this.retryImagesDirectory, `${id}.json`);
-  }
-
   private async replace(filename: string, value: unknown): Promise<void> {
     const temporary = `${filename}.${this.instanceId}.${randomUUID()}.tmp`;
     try {
@@ -726,47 +438,6 @@ export class ProfileDatabase {
       record
     );
     this.workspaceRecords.set(record.path, record);
-    this.updateSnapshot();
-  }
-
-  private async scrubStoredAuthentication(): Promise<void> {
-    const entries = await readdir(this.threadsDirectory, {
-      withFileTypes: true,
-    });
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".json")) {
-        continue;
-      }
-      const filename = path.join(this.threadsDirectory, entry.name);
-      let record: unknown;
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- clean each old record before loading it
-        record = parseJson(await readBounded(filename));
-      } catch (error) {
-        this.log(
-          `Could not inspect Thread record ${filename}: ${errorMessage(error)}`
-        );
-        continue;
-      }
-      if (isRecord(record) && Object.hasOwn(record, "authentication")) {
-        delete record.authentication;
-        // oxlint-disable-next-line no-await-in-loop -- preserve each record if a later cleanup fails
-        await this.replace(filename, record);
-      }
-    }
-  }
-
-  private async putThread(thread: DatabaseThread): Promise<void> {
-    const record: ThreadRecord = {
-      ...copyThread(thread),
-      version: 1,
-      writtenAt: Date.now(),
-    };
-    await this.replace(
-      path.join(this.threadsDirectory, `${record.id}.json`),
-      record
-    );
-    this.threadRecords.set(record.id, record);
     this.updateSnapshot();
   }
 
@@ -835,13 +506,12 @@ export class ProfileDatabase {
 
   private async readAndUpdate(): Promise<void> {
     try {
-      const [workspaces, threads, selections] = await Promise.all([
+      const [workspaces, selections] = await Promise.all([
         this.readRecords(
           this.workspacesDirectory,
           "Workspace",
           parseWorkspaceRecord
         ),
-        this.readRecords(this.threadsDirectory, "Thread", parseThreadRecord),
         this.readRecords(
           this.selectionsDirectory,
           "selection",
@@ -852,11 +522,6 @@ export class ProfileDatabase {
         workspaces,
         this.workspaceRecords,
         (record) => record.path
-      );
-      this.threadRecords = mergeRecords(
-        threads,
-        this.threadRecords,
-        (record) => record.id
       );
       this.selectionRecords = mergeRecords(
         selections,
@@ -873,18 +538,10 @@ export class ProfileDatabase {
     const workspaces = [...this.workspaceRecords.values()]
       .map(copyWorkspace)
       .toSorted((left, right) => left.path.localeCompare(right.path));
-    const threads = [...this.threadRecords.values()]
-      .map(copyThread)
-      .toSorted(
-        (left, right) =>
-          left.workspace.localeCompare(right.workspace) ||
-          right.createdAt.localeCompare(left.createdAt) ||
-          left.id.localeCompare(right.id)
-      );
     const selections = [...this.selectionRecords.values()]
       .map(copySelection)
       .toSorted((left, right) => left.workspace.localeCompare(right.workspace));
-    const next = { selections, threads, workspaces };
+    const next = { selections, workspaces };
     if (JSON.stringify(next) === JSON.stringify(this.currentSnapshot)) {
       return;
     }
@@ -893,7 +550,6 @@ export class ProfileDatabase {
       selections: Object.freeze(
         selections.map((selection) => Object.freeze(selection))
       ),
-      threads: Object.freeze(threads.map(freezeThread)),
       workspaces: Object.freeze(
         workspaces.map((workspace) => Object.freeze(workspace))
       ),

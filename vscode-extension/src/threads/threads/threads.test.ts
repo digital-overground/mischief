@@ -4,11 +4,12 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import type { ThreadData } from "../../../../shared/threads/record";
 import type { AgentId } from "../../agents/update";
+import type { HostEvent } from "../../host/host-client";
 import { isNonEmpty } from "../../present";
 import { ProfileDatabase } from "../../profile-database/profile-database";
 import { testValue } from "../../test-value";
-import { unavailableAgent } from "../acp/acp";
 import type { AgentTreeNavigationOptions } from "../acp/models";
 import type {
   AgentConnection,
@@ -366,27 +367,97 @@ describe("threads module", () => {
   const createThreads = (
     factory: AgentConnectionFactory,
     preferredAgent: AgentId = "magpi-acp",
-    owner?: "host"
+    initial: ThreadData[] = []
   ): Threads => {
-    const threads = new Threads(database, factory, preferredAgent, owner);
+    let receive: ((event: HostEvent) => void) | undefined;
+    const threads = new Threads(database, factory, preferredAgent, {
+      onEvent: (listener) => {
+        receive = listener;
+        return () => {
+          receive = undefined;
+        };
+      },
+    });
+    receive?.({ threads: initial, type: "threads" });
     instances.push(threads);
     return threads;
   };
 
-  test("exposes profile-wide Thread summaries with owning Workspaces", async () => {
+  test("uses the Host list without reading or writing local Thread records", async () => {
     const createdAt = "2026-09-11T12:00:00.000Z";
-    await database.apply({
-      thread: {
+    let receive: ((event: HostEvent) => void) | undefined;
+    const threads = new Threads(
+      database,
+      new FakeAgent().factory,
+      "magpi-acp",
+      {
+        onEvent: (listener) => {
+          receive = listener;
+          return () => {
+            receive = undefined;
+          };
+        },
+      }
+    );
+    instances.push(threads);
+    await threads.openWorkspace("/workspace");
+    expect(threads.snapshot().threads).toStrictEqual([]);
+    const id = "10000000-0000-4000-8000-000000000002";
+    receive?.({
+      threads: [
+        {
+          agentId: "magpi-acp",
+          createdAt,
+          id,
+          name: "Created in macOS",
+          owner: "host",
+          sessionId: "session-2",
+          status: "idle",
+          updatedAt: createdAt,
+          workspace: "/workspace",
+        },
+      ],
+      type: "threads",
+    });
+    expect(
+      threads.snapshot().threads.map((thread) => thread.name)
+    ).toStrictEqual(["Created in macOS"]);
+    await threads.select(id);
+    expect(database.snapshot()).not.toHaveProperty("threads");
+    receive?.({
+      threads: [
+        {
+          agentId: "magpi-acp",
+          createdAt,
+          error: "Agent unavailable",
+          id: "10000000-0000-4000-8000-000000000003",
+          name: "Failed before session",
+          owner: "host",
+          status: "error",
+          updatedAt: createdAt,
+          workspace: "/workspace",
+        },
+      ],
+      type: "threads",
+    });
+    receive?.({ threads: [], type: "threads" });
+    expect(threads.snapshot().threads).toStrictEqual([]);
+  });
+
+  test("exposes profile-wide Thread summaries with owning Workspaces", () => {
+    const createdAt = "2026-09-11T12:00:00.000Z";
+    const threads = createThreads(new FakeAgent().factory, "magpi-acp", [
+      {
+        agentId: "magpi-acp",
         createdAt,
         id: "10000000-0000-4000-8000-000000000001",
         name: "Waiting",
+        owner: "host",
         status: "waiting",
         updatedAt: createdAt,
         workspace: "/workspace",
       },
-      type: "putThread",
-    });
-    const threads = createThreads(new FakeAgent().factory);
+    ]);
 
     expect(threads.snapshot().threads).toStrictEqual([
       {
@@ -411,43 +482,52 @@ describe("threads module", () => {
     const createdAt = "2026-09-11T12:00:00.000Z";
     const firstId = "10000000-0000-4000-8000-000000000001";
     const secondId = "10000000-0000-4000-8000-000000000002";
-    await Promise.all(
-      (
-        [
-          [firstId, "first-session"],
-          [secondId, "second-session"],
-        ] as const
-      ).map(async ([id, sessionId]) => {
-        await remoteDatabase.apply({
-          thread: {
-            createdAt,
-            id,
-            name: sessionId,
-            sessionId,
-            status: "idle",
-            updatedAt: createdAt,
-            workspace: "/remote",
-          },
-          type: "putThread",
-        });
-      })
-    );
+    const records = (
+      [
+        [firstId, "first-session"],
+        [secondId, "second-session"],
+      ] as const
+    ).map(([id, sessionId]) => ({
+      agentId: "magpi-acp" as const,
+      createdAt,
+      id,
+      name: sessionId,
+      owner: "host" as const,
+      sessionId,
+      status: "idle" as const,
+      updatedAt: createdAt,
+      workspace: "/remote",
+    }));
     await remoteDatabase.apply({
       threadId: firstId,
       type: "selectThread",
       workspace: "/remote",
     });
-    await vi.waitFor(
-      () => {
-        expect(database.snapshot().threads).toHaveLength(2);
-      },
-      { timeout: 2000 }
-    );
     const sourceAgent = new FakeAgent();
     const ownerAgent = new FakeAgent();
-    const source = createThreads(sourceAgent.factory);
-    const owner = new Threads(remoteDatabase, ownerAgent.factory);
-    instances.push(owner);
+    const listeners: ((event: HostEvent) => void)[] = [];
+    const host = {
+      onEvent: (listener: (event: HostEvent) => void) => {
+        listeners.push(listener);
+        return () => {};
+      },
+    };
+    const source = new Threads(
+      database,
+      sourceAgent.factory,
+      "magpi-acp",
+      host
+    );
+    const owner = new Threads(
+      remoteDatabase,
+      ownerAgent.factory,
+      "magpi-acp",
+      host
+    );
+    instances.push(source, owner);
+    for (const listener of listeners) {
+      listener({ threads: records, type: "threads" });
+    }
     await owner.openWorkspace("/remote");
     const ownerChanges = vi.fn<(change?: ThreadsChange) => void>();
     owner.onChange(ownerChanges);
@@ -484,32 +564,6 @@ describe("threads module", () => {
       expect(ownerChanges).toHaveBeenCalledWith({ type: "remoteSelection" });
     });
     await remoteDatabase.dispose();
-  });
-
-  test("opening a Workspace clears stale live Thread statuses", async () => {
-    const createdAt = "2026-09-11T12:00:00.000Z";
-    await Promise.all(
-      (["running", "waiting"] as const).map(async (status, index) => {
-        await database.apply({
-          thread: {
-            createdAt,
-            id: `10000000-0000-4000-8000-00000000000${index + 1}`,
-            name: status,
-            status,
-            updatedAt: createdAt,
-            workspace: "/workspace",
-          },
-          type: "putThread",
-        });
-      })
-    );
-    const threads = createThreads(new FakeAgent().factory);
-
-    await threads.openWorkspace("/workspace");
-
-    expect(
-      database.snapshot().threads.map((thread) => thread.status)
-    ).toStrictEqual(["idle", "idle"]);
   });
 
   test("sends a pasted image without requiring text", async () => {
@@ -579,9 +633,7 @@ describe("threads module", () => {
     await threads.rename(id, "New Thread");
     agent.metadata?.({ manualName: false, name: "Agent title" });
     await vi.waitFor(() => {
-      expect(database.snapshot().threads).toMatchObject([
-        { manualName: false, name: "Agent title" },
-      ]);
+      expect(threads.snapshot().selected?.name).toBe("Agent title");
     });
     expect(threads.snapshot().selected?.name).toBe("Agent title");
   });
@@ -658,7 +710,6 @@ describe("threads module", () => {
     await threads.remove(id ?? "");
     await prompting;
 
-    expect(database.snapshot().threads).toStrictEqual([]);
     expect(threads.snapshot().threads).toStrictEqual([]);
   });
 
@@ -676,7 +727,30 @@ describe("threads module", () => {
     );
     await threads.select(firstId ?? "");
 
-    const restored = createThreads(new FakeAgent().factory);
+    const restored = createThreads(new FakeAgent().factory, "magpi-acp", [
+      {
+        agentId: "magpi-acp",
+        createdAt: "2026-09-12T12:00:00.000Z",
+        id: secondId ?? "",
+        name: "Second",
+        owner: "host",
+        sessionId: "session-2",
+        status: "idle",
+        updatedAt: "2026-09-12T12:00:00.000Z",
+        workspace: "/workspace",
+      },
+      {
+        agentId: "magpi-acp",
+        createdAt: "2026-09-11T12:00:00.000Z",
+        id: firstId ?? "",
+        name: "First",
+        owner: "host",
+        sessionId: "session-1",
+        status: "idle",
+        updatedAt: "2026-09-11T12:00:00.000Z",
+        workspace: "/workspace",
+      },
+    ]);
     await restored.openWorkspace("/workspace");
     expect(restored.snapshot().selected?.id).toBe(firstId);
 
@@ -687,7 +761,7 @@ describe("threads module", () => {
     });
   });
 
-  test("keeps Agent authentication in memory and re-requests it after restart", async () => {
+  test("keeps Agent authentication in memory without writing profile Threads", async () => {
     const agent = new FakeAgent();
     agent.createError = Object.assign(new Error("Authentication required"), {
       authentication: {
@@ -711,22 +785,13 @@ describe("threads module", () => {
       },
       status: "error",
     });
-    expect(database.snapshot().threads[0]).not.toHaveProperty("authentication");
     const filename = path.join(
       profileDirectory,
       "profile-db-v1",
       "threads",
       `${threads.snapshot().selected?.id}.json`
     );
-    await expect(readFile(filename, "utf-8")).resolves.not.toContain("secret");
-
-    const restored = createThreads(agent.factory);
-    await restored.openWorkspace("/workspace");
-    expect(restored.snapshot().selected?.authentication).toBeUndefined();
-    await restored.retry();
-    expect(restored.snapshot().selected?.authentication).toMatchObject({
-      env: { TOKEN: "secret" },
-    });
+    await expect(readFile(filename, "utf-8")).rejects.toThrow(/ENOENT/u);
   });
 
   test("new Threads start the Agent and expose its configuration", async () => {
@@ -753,23 +818,20 @@ describe("threads module", () => {
     });
   });
 
-  test("marks new Host Threads without changing legacy ownership", async () => {
+  test("new Threads use Host ownership", async () => {
     const agent = new FakeAgent();
     const contexts: unknown[] = [];
     const factory: AgentConnectionFactory = (handlers, id, context) => {
       contexts.push(context);
       return agent.factory(handlers, id, context);
     };
-    const threads = createThreads(factory, "magpi-acp", "host");
+    const threads = createThreads(factory);
     await threads.openWorkspace("/workspace");
     await threads.newThread();
 
-    expect({ contexts, stored: database.snapshot().threads[0] }).toMatchObject({
-      contexts: [
-        { owner: "host", threadId: testValue<unknown>(expect.any(String)) },
-      ],
-      stored: { owner: "host" },
-    });
+    expect(contexts).toMatchObject([
+      { owner: "host", threadId: testValue<unknown>(expect.any(String)) },
+    ]);
   });
 
   test("new empty Threads are durable and can be added repeatedly", async () => {
@@ -790,7 +852,20 @@ describe("threads module", () => {
         { name: "Fix tests" },
       ],
     });
-    const restored = createThreads(new FakeAgent().factory);
+    const restored = createThreads(
+      new FakeAgent().factory,
+      "magpi-acp",
+      threads.snapshot().threads.map((thread) => ({
+        agentId: "magpi-acp" as const,
+        createdAt: thread.updatedAt,
+        id: thread.id,
+        name: thread.name,
+        owner: "host" as const,
+        status: "idle" as const,
+        updatedAt: thread.updatedAt,
+        workspace: thread.workspace,
+      }))
+    );
     await restored.openWorkspace("/workspace");
     expect(restored.snapshot().selected?.id).toBe(secondId);
   });
@@ -1209,7 +1284,20 @@ describe("threads module", () => {
     await threads.openWorkspace("/workspace");
     await threads.prompt("Inspect it");
 
-    const restored = createThreads(new FakeAgent().factory);
+    const restored = createThreads(new FakeAgent().factory, "magpi-acp", [
+      {
+        agentId: "magpi-acp",
+        createdAt: "2026-09-11T12:00:00.000Z",
+        id: threads.snapshot().selected?.id ?? "",
+        name: "Inspect it",
+        owner: "host",
+        sessionId: "session-1",
+        status: "idle",
+        updatedAt: "2026-09-11T12:00:00.000Z",
+        usage: threads.snapshot().selected?.usage,
+        workspace: "/workspace",
+      },
+    ]);
     await restored.openWorkspace("/workspace");
 
     expect(restored.snapshot().selected?.usage).toStrictEqual({
@@ -1320,9 +1408,6 @@ describe("threads module", () => {
         },
       ],
     });
-    await vi.waitFor(() => {
-      expect(database.snapshot().threads[0]?.status).toBe("waiting");
-    });
     threads.respond(interaction?.id ?? "", {
       action: "select",
       optionId: "yes",
@@ -1330,7 +1415,6 @@ describe("threads module", () => {
     await prompting;
 
     expect(agent.permissionResponse).toStrictEqual({ optionId: "yes" });
-    expect(database.snapshot().threads[0]?.status).toBe("idle");
     expect(threads.snapshot()).toMatchObject({
       selected: { status: "idle" },
       threads: [{ indicator: "idle", needsAttention: false }],
@@ -1514,12 +1598,20 @@ describe("threads module", () => {
   test("a missing Agent stays visible and can be installed before retry", async () => {
     const claude = new FakeAgent();
     let installed = false;
-    const factory: AgentConnectionFactory = (handlers) =>
-      installed
-        ? claude.factory(handlers, "claude-agent-acp")
-        : unavailableAgent(
-            "Claude Agent is not installed. Install it from Mischief Settings."
-          )(handlers, "claude-agent-acp");
+    const factory: AgentConnectionFactory = (handlers, id, context) => {
+      const connection = claude.factory(handlers, id, context);
+      return installed
+        ? connection
+        : {
+            ...connection,
+            create: async () => {
+              await Promise.resolve();
+              throw new Error(
+                "Claude Agent is not installed. Install it from Mischief Settings."
+              );
+            },
+          };
+    };
     const threads = createThreads(factory);
     await threads.openWorkspace("/workspace");
     await threads.newThread("claude-agent-acp");
@@ -1540,7 +1632,9 @@ describe("threads module", () => {
 
   test("does not invent a default Agent for empty Threads", async () => {
     const agent = new FakeAgent();
-    const threads = new Threads(database, agent.factory);
+    const threads = new Threads(database, agent.factory, undefined, {
+      onEvent: () => () => {},
+    });
     instances.push(threads);
     await threads.openWorkspace("/workspace");
     expect(threads.snapshot().selected).toMatchObject({ id: null });
@@ -1555,7 +1649,9 @@ describe("threads module", () => {
   });
 
   test("keeps an explicitly selected draft Agent across default changes", async () => {
-    const threads = new Threads(database, new FakeAgent().factory);
+    const threads = new Threads(database, new FakeAgent().factory, undefined, {
+      onEvent: () => () => {},
+    });
     instances.push(threads);
     await threads.openWorkspace("/workspace");
     threads.setPreferredAgent("codex-acp");
@@ -1570,7 +1666,7 @@ describe("threads module", () => {
     await threads.openWorkspace("/workspace");
     expect(threads.snapshot().selected?.agentId).toBe("codex-acp");
     await threads.prompt("Use Codex");
-    expect(database.snapshot().threads[0]?.agentId).toBe("codex-acp");
+    expect(threads.snapshot().selected?.agentId).toBe("codex-acp");
     const id = threads.snapshot().selected?.id;
     if (isNonEmpty(id)) {
       await threads.remove(id);
@@ -1599,7 +1695,7 @@ describe("threads module", () => {
     expect({
       codexCreates: codex.createCalls,
       magpiCreates: magpi.createCalls,
-      owner: database.snapshot().threads[0]?.agentId,
+      owner: first.snapshot().selected?.agentId,
     }).toStrictEqual({ codexCreates: 1, magpiCreates: 0, owner: "codex-acp" });
     const magpiHistory = await first.history("magpi-acp");
     expect(magpiHistory.map(({ sessionId }) => sessionId)).toStrictEqual([
@@ -1611,7 +1707,30 @@ describe("threads module", () => {
       sessionId: "session-1",
       title: "MagPi history",
     });
-    const second = createThreads(factory);
+    const second = createThreads(factory, "magpi-acp", [
+      {
+        agentId: "magpi-acp",
+        createdAt: "2026-09-12T12:00:00.000Z",
+        id: first.snapshot().selected?.id ?? "",
+        name: "MagPi history",
+        owner: "host",
+        sessionId: "session-1",
+        status: "idle",
+        updatedAt: "2026-09-12T12:00:00.000Z",
+        workspace: "/workspace",
+      },
+      {
+        agentId: "codex-acp",
+        createdAt: "2026-09-11T12:00:00.000Z",
+        id: codexId ?? "",
+        name: "Use Codex",
+        owner: "host",
+        sessionId: "session-1",
+        status: "idle",
+        updatedAt: "2026-09-11T12:00:00.000Z",
+        workspace: "/workspace",
+      },
+    ]);
     await second.openWorkspace("/workspace");
     if (codexId !== null && codexId !== undefined) {
       await second.select(codexId);
@@ -1645,16 +1764,15 @@ describe("threads module", () => {
     await threads.reopen(entry);
     await threads.reopen(entry);
 
-    expect(database.snapshot().threads).toMatchObject([
+    expect(threads.snapshot().threads).toMatchObject([
       {
         name: "Previous Thread",
-        sessionId: "previous-session",
         updatedAt: "2026-09-15T12:00:00.000Z",
         workspace: "/workspace",
       },
     ]);
     expect(database.snapshot().selections).toMatchObject([
-      { threadId: database.snapshot().threads[0]?.id, workspace: "/workspace" },
+      { threadId: threads.snapshot().selected?.id, workspace: "/workspace" },
     ]);
     expect(agent.loadRequests).toStrictEqual([
       { cwd: "/workspace", sessionId: "previous-session" },
@@ -1675,7 +1793,19 @@ describe("threads module", () => {
 
     const loadingAgent = new FakeAgent();
     loadingAgent.replayOnLoad = true;
-    const restored = createThreads(loadingAgent.factory);
+    const restored = createThreads(loadingAgent.factory, "magpi-acp", [
+      {
+        agentId: "magpi-acp",
+        createdAt: "2026-09-11T12:00:00.000Z",
+        id: original.snapshot().selected?.id ?? "",
+        name: "Restore me",
+        owner: "host",
+        sessionId: "session-1",
+        status: "idle",
+        updatedAt: "2026-09-11T12:00:00.000Z",
+        workspace: "/workspace",
+      },
+    ]);
     await restored.openWorkspace("/workspace");
 
     expect(restored.snapshot().selected?.items).toMatchObject([
@@ -1701,7 +1831,19 @@ describe("threads module", () => {
       threads: [{ indicator: "error" }],
     });
 
-    const recovered = createThreads(new FakeAgent().factory);
+    const recovered = createThreads(new FakeAgent().factory, "magpi-acp", [
+      {
+        agentId: "magpi-acp",
+        createdAt: "2026-09-11T12:00:00.000Z",
+        id: threads.snapshot().selected?.id ?? "",
+        name: "New Thread",
+        owner: "host",
+        retryText: "Try again",
+        status: "error",
+        updatedAt: "2026-09-11T12:00:00.000Z",
+        workspace: "/workspace",
+      },
+    ]);
     await recovered.openWorkspace("/workspace");
     await recovered.retry();
 
@@ -1714,81 +1856,48 @@ describe("threads module", () => {
     });
   });
 
-  test("an image-only failed prompt retains its attachment across a restart", async () => {
-    const failingAgent = new FakeAgent();
-    failingAgent.failCreate = true;
-    const first = createThreads(failingAgent.factory);
-    await first.openWorkspace("/workspace");
-    const image = { data: "aW1hZ2U=", mimeType: "image/png" };
-    await first.prompt("", [image]);
-    const id = database.snapshot().threads[0]?.id;
-    expect(database.snapshot().threads[0]).toMatchObject({
-      retryHasImages: true,
-      retryText: "",
-    });
-    const savedImages = path.join(
-      profileDirectory,
-      "profile-db-v1",
-      "retry-images",
-      `${id}.json`
-    );
-    await expect(readFile(savedImages, "utf-8")).resolves.toContain(image.data);
-
-    const reopenedDatabase = await ProfileDatabase.open({
-      currentWorkspace: "/workspace",
-      instanceId: "00000000-0000-4000-8000-000000000002",
-      log: vi.fn<(message: string) => void>(),
-      profileDirectory,
-    });
-    const recoveredAgent = new FakeAgent();
-    const recovered = new Threads(reopenedDatabase, recoveredAgent.factory);
-    try {
-      await recovered.openWorkspace("/workspace");
-      await recovered.retry();
-      expect(recoveredAgent.promptImages).toStrictEqual([image]);
-      expect(recovered.snapshot().selected).toMatchObject({ status: "idle" });
-      await expect(readFile(savedImages, "utf-8")).rejects.toThrow(/ENOENT/u);
-    } finally {
-      await recovered.dispose();
-      await reopenedDatabase.dispose();
-    }
-  });
-
-  test("removing a failed Thread deletes its saved image", async () => {
+  test("retries failed image prompts without writing profile files", async () => {
     const agent = new FakeAgent();
     agent.failCreate = true;
     const threads = createThreads(agent.factory);
     await threads.openWorkspace("/workspace");
-    await threads.prompt("", [{ data: "aW1hZ2U=", mimeType: "image/png" }]);
-    const id = database.snapshot().threads[0]?.id;
-    const savedImages = path.join(
-      profileDirectory,
-      "profile-db-v1",
-      "retry-images",
-      `${id}.json`
-    );
-    await threads.remove(id ?? "");
-    await expect(readFile(savedImages, "utf-8")).rejects.toThrow(/ENOENT/u);
+    const image = { data: "aW1hZ2U=", mimeType: "image/png" };
+    await threads.prompt("", [image]);
+    agent.failCreate = false;
+    await threads.retry();
+    expect(agent.promptImages).toStrictEqual([image]);
+    await expect(
+      readFile(
+        path.join(
+          profileDirectory,
+          "profile-db-v1",
+          "retry-images",
+          `${threads.snapshot().selected?.id}.json`
+        ),
+        "utf-8"
+      )
+    ).rejects.toThrow(/ENOENT/u);
   });
 
-  test("Retry does not silently drop a missing saved image", async () => {
-    const failingAgent = new FakeAgent();
-    failingAgent.failCreate = true;
-    const first = createThreads(failingAgent.factory);
-    await first.openWorkspace("/workspace");
-    await first.prompt("Describe this", [
-      { data: "aW1hZ2U=", mimeType: "image/png" },
-    ]);
-    const id = database.snapshot().threads[0]?.id;
-    await rm(
-      path.join(profileDirectory, "profile-db-v1", "retry-images", `${id}.json`)
-    );
-
+  test("Retry does not silently drop an image missing after reconnect", async () => {
     const agent = new FakeAgent();
-    const recovered = createThreads(agent.factory);
+    const recovered = createThreads(agent.factory, "magpi-acp", [
+      {
+        agentId: "magpi-acp",
+        createdAt: "2026-09-11T12:00:00.000Z",
+        id: "10000000-0000-4000-8000-000000000001",
+        name: "New Thread",
+        owner: "host",
+        retryHasImages: true,
+        retryText: "Describe this",
+        status: "error",
+        updatedAt: "2026-09-11T12:00:00.000Z",
+        workspace: "/workspace",
+      },
+    ]);
     await recovered.openWorkspace("/workspace");
     await expect(recovered.retry()).rejects.toThrow(
-      "Saved retry images are missing"
+      "Retry the image prompt with its attachments"
     );
     expect(agent.promptCalls).toBe(0);
   });

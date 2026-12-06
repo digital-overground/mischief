@@ -7,13 +7,13 @@ export type ThreadStatus = "idle" | "running" | "waiting" | "error";
 export type ThreadOwner = "host";
 
 export interface ThreadData {
-  agentId?: AgentId;
+  agentId: AgentId;
   createdAt: string;
   error?: string;
   id: string;
   manualName?: boolean;
   name: string;
-  owner?: ThreadOwner;
+  owner: ThreadOwner;
   retryHasImages?: boolean;
   retryText?: string;
   sessionId?: string;
@@ -69,7 +69,7 @@ export const isThreadData = (value: unknown): value is ThreadData =>
   isRecord(value) &&
   typeof value.id === "string" &&
   THREAD_UUID_PATTERN.test(value.id) &&
-  (value.agentId === undefined || isAgentId(value.agentId)) &&
+  isAgentId(value.agentId) &&
   isAbsolutePath(value.workspace) &&
   (value.sessionId === undefined ||
     (isBoundedString(value.sessionId, 32_768) && value.sessionId.length > 0)) &&
@@ -79,7 +79,7 @@ export const isThreadData = (value: unknown): value is ThreadData =>
   isTimestamp(value.createdAt) &&
   isTimestamp(value.updatedAt) &&
   isStatus(value.status) &&
-  (value.owner === undefined || value.owner === "host") &&
+  value.owner === "host" &&
   (value.error === undefined || isBoundedString(value.error)) &&
   (value.retryText === undefined || isBoundedString(value.retryText)) &&
   (value.retryHasImages === undefined ||
@@ -89,13 +89,13 @@ export const isThreadData = (value: unknown): value is ThreadData =>
   (value.usage === undefined || isUsage(value.usage));
 
 export const copyThreadData = (value: ThreadData): ThreadData => ({
-  ...(value.agentId === undefined ? {} : { agentId: value.agentId }),
+  agentId: value.agentId,
   createdAt: value.createdAt,
   ...(value.error === undefined ? {} : { error: value.error }),
   id: value.id,
   ...(value.manualName === undefined ? {} : { manualName: value.manualName }),
   name: value.name,
-  ...(value.owner === undefined ? {} : { owner: value.owner }),
+  owner: value.owner,
   ...(value.retryHasImages === undefined
     ? {}
     : { retryHasImages: value.retryHasImages }),

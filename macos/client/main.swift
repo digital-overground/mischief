@@ -27,6 +27,8 @@ private func installHost() throws -> URL {
     try ensurePrivateDirectory(root.deletingLastPathComponent())
     try ensurePrivateDirectory(root)
 
+    // shortcut: installed Hosts are reused; add safe replacement when Host upgrades ship.
+    if files.fileExists(atPath: root.appendingPathComponent("Host.mjs").path) { return root }
     guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
     let staging = root.deletingLastPathComponent().appendingPathComponent(".Host.\(UUID().uuidString).staged", isDirectory: true)
     defer { try? files.removeItem(at: staging) }
@@ -39,11 +41,7 @@ private func installHost() throws -> URL {
     for directory in ["bin", "npm"] {
         try files.copyItem(at: resources.appendingPathComponent(directory, isDirectory: true), to: staging.appendingPathComponent(directory, isDirectory: true))
     }
-    if files.fileExists(atPath: root.path) {
-        _ = try files.replaceItemAt(root, withItemAt: staging)
-    } else {
-        try files.moveItem(at: staging, to: root)
-    }
+    _ = try files.replaceItemAt(root, withItemAt: staging)
     return root
 }
 

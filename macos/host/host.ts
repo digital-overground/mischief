@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { chmod, lstat, mkdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import path from "node:path";
 
 import type {
@@ -12,20 +12,18 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 
-import { HostAcpManager } from "./host-acp-manager.js";
-import { HostAgentInstaller } from "./host-agent-installer.js";
-import { writeClient } from "./host-output.js";
-import {
-  acquireHostOwnership,
-  acquireProfileOwnership,
-} from "./host-ownership.js";
-import { HostThreads } from "./host-threads.js";
+import { HostAcpManager } from "./acp-manager.js";
+import { userShellEnvironment } from "./acp.js";
+import { HostAgentInstaller } from "./agent-installer.js";
 import {
   activateWorkspace,
   deactivateWorkspace,
   selectThread,
   snapshot,
 } from "./library.js";
+import { writeClient } from "./output.js";
+import { acquireHostOwnership, acquireProfileOwnership } from "./ownership.js";
+import { HostThreads } from "./threads.js";
 
 const MAX_CLIENT_INPUT = 8 * 1024 * 1024;
 const clients = new Set<Socket>();
@@ -44,6 +42,7 @@ let badge = 0;
 let view = "home";
 let pending = "";
 let previous: Awaited<ReturnType<typeof snapshot>> | undefined;
+let hostThreads: HostThreads | undefined;
 let refreshing = false;
 const state = (): void => {
   send({ badge, pid: process.pid, type: "state", view });
@@ -55,7 +54,23 @@ const refresh = async (): Promise<void> => {
   }
   refreshing = true;
   try {
-    const current = await snapshot(process.env.MISCHIEF_PROFILE_DB);
+    const library = await snapshot(process.env.MISCHIEF_PROFILE_DB);
+    const attentionIds =
+      hostThreads
+        ?.snapshot()
+        .filter(
+          (thread) =>
+            library.workspaces.some(
+              (workspace) => workspace.path === thread.workspace
+            ) &&
+            (thread.status === "waiting" || thread.status === "error")
+        )
+        .map((thread) => thread.id) ?? [];
+    const current = {
+      ...library,
+      attention: attentionIds.length,
+      attentionIds,
+    };
     if (JSON.stringify(current) !== JSON.stringify(previous)) {
       const old = new Set(previous?.attentionIds ?? current.attentionIds);
       const newIds = current.attentionIds.filter((id) => !old.has(id));
@@ -68,8 +83,9 @@ const refresh = async (): Promise<void> => {
         workspaces: current.workspaces,
       });
       for (const id of newIds) {
-        const workspace = current.workspaces.find((w) =>
-          w.threads.some((t) => t.id === id)
+        const thread = hostThreads?.snapshot().find((item) => item.id === id);
+        const workspace = current.workspaces.find(
+          (w) => w.path === thread?.workspace
         );
         if (workspace) {
           send({ threadId: id, type: "attention", workspace: workspace.path });
@@ -502,10 +518,10 @@ const command = (
       if (
         typeof candidate !== "string" ||
         typeof threadId !== "string" ||
-        previous?.workspaces.some(
-          (w) =>
-            w.path === candidate && w.threads.some((t) => t.id === threadId)
-        ) !== true
+        previous?.workspaces.some((w) => w.path === candidate) !== true ||
+        threads
+          ?.snapshot()
+          .some((t) => t.workspace === candidate && t.id === threadId) !== true
       ) {
         break;
       }
@@ -536,6 +552,11 @@ const command = (
 };
 
 const startDaemon = async (): Promise<void> => {
+  const { shell } = userInfo();
+  if (shell === null || shell.length === 0) {
+    throw new Error("User login shell is unavailable");
+  }
+  Object.assign(process.env, userShellEnvironment(shell, process.env));
   const socketPath =
     process.env.MISCHIEF_HOST_SOCKET ??
     path.join(homedir(), "Library/Application Support/Mischief/host.sock");
@@ -562,7 +583,11 @@ const startDaemon = async (): Promise<void> => {
     }
   });
   try {
-    threads = await HostThreads.open(profilePath, acp, send);
+    threads = await HostThreads.open(profilePath, acp, (event) => {
+      send(event);
+      void refresh();
+    });
+    hostThreads = threads;
   } catch (error) {
     await releaseProfile();
     throw error;

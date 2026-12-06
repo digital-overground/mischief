@@ -1,10 +1,19 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { HostThreads } from "./host-threads";
+import { HostThreadStore } from "../thread-store";
+import { HostThreads } from "../threads";
 
 const roots: string[] = [];
 const acpSession = (sessionId: string) => ({
@@ -39,6 +48,87 @@ describe("Host Threads", () => {
         await rm(root, { force: true, recursive: true });
       })
     );
+  });
+
+  test("ignores old JSON records and keeps removed SQLite Threads removed", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-host-sqlite-"));
+    roots.push(root);
+    const oldDirectory = path.join(root, "profile-db-v1/threads");
+    await mkdir(oldDirectory, { recursive: true });
+    await writeFile(
+      path.join(oldDirectory, "old.json"),
+      "old record left untouched"
+    );
+    const acp = {
+      cancel: async () => {
+        await Promise.resolve();
+      },
+      create: async () => await Promise.resolve(acpSession("session-1")),
+      load: async () => await Promise.resolve(acpSession("session-1")),
+      prompt: async () => await Promise.resolve("completed" as const),
+      release: vi.fn<(agentId: string, sessionId: string) => void>(),
+      setConfig: async () => {
+        await Promise.resolve();
+      },
+    };
+    const threads = await HostThreads.open(root, acp, () => {});
+    expect(threads.snapshot()).toStrictEqual([]);
+    const databaseFile = await stat(path.join(root, "threads.sqlite"));
+    const created = await threads.create("magpi-acp", "/workspace");
+    await expect(
+      threads.adopt(
+        "magpi-acp",
+        "/workspace",
+        "123e4567-e89b-4d3a-a456-426614174099",
+        "session-1"
+      )
+    ).rejects.toThrow("already owned");
+    await threads.remove(created.id);
+    expect({
+      databaseMode: databaseFile.mode % 0o1000,
+      released: acp.release.mock.calls,
+    }).toStrictEqual({
+      databaseMode: 0o600,
+      released: [["magpi-acp", "session-1"]],
+    });
+    const restarted = await HostThreads.open(root, acp, () => {});
+    expect(restarted.snapshot()).toStrictEqual([]);
+    await expect(
+      readFile(path.join(oldDirectory, "old.json"), "utf-8")
+    ).resolves.toBe("old record left untouched");
+  });
+
+  test("does not publish a Thread when SQLite cannot save it", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-host-write-"));
+    roots.push(root);
+    const acp = {
+      cancel: async () => {
+        await Promise.resolve();
+      },
+      create: vi.fn<() => Promise<ReturnType<typeof acpSession>>>(
+        async () => await Promise.resolve(acpSession("session-1"))
+      ),
+      load: async () => await Promise.resolve(acpSession("session-1")),
+      prompt: async () => await Promise.resolve("completed" as const),
+      setConfig: async () => {
+        await Promise.resolve();
+      },
+    };
+    const threads = await HostThreads.open(root, acp, () => {});
+    const save = vi
+      .spyOn(HostThreadStore.prototype, "save")
+      .mockImplementationOnce(() => {
+        throw new Error("disk full");
+      });
+    try {
+      await expect(threads.create("magpi-acp", "/workspace")).rejects.toThrow(
+        "disk full"
+      );
+      expect(threads.snapshot()).toStrictEqual([]);
+      expect(acp.create).not.toHaveBeenCalled();
+    } finally {
+      save.mockRestore();
+    }
   });
 
   test("publishes the latest Thread configuration in live and reconnect snapshots", async () => {
@@ -259,9 +349,10 @@ describe("Host Threads", () => {
     expect(calls).toStrictEqual(["source-session:/workspace:user-message-1"]);
     expect(
       JSON.parse(
-        await readFile(
-          path.join(root, "profile-db-v1/threads", `${forkId}.json`),
-          "utf-8"
+        String(
+          new DatabaseSync(path.join(root, "threads.sqlite"))
+            .prepare("SELECT record FROM threads WHERE id = ?")
+            .get(forkId)?.record
         )
       )
     ).toMatchObject({
@@ -668,13 +759,12 @@ describe("Host Threads", () => {
     const threads = await HostThreads.open(root, acp, () => {});
     const created = await threads.create("magpi-acp", "/workspace");
     await threads.prompt(created.id, "Keep working");
-    const recordPath = path.join(
-      root,
-      "profile-db-v1/threads",
-      `${created.id}.json`
-    );
-    await vi.waitFor(async () => {
-      const record: unknown = JSON.parse(await readFile(recordPath, "utf-8"));
+    const database = new DatabaseSync(path.join(root, "threads.sqlite"));
+    await vi.waitFor(() => {
+      const row = database
+        .prepare("SELECT record FROM threads WHERE id = ?")
+        .get(created.id);
+      const record: unknown = JSON.parse(String(row?.record));
       expect(record).toMatchObject({
         agentId: "magpi-acp",
         sessionId: "session-1",

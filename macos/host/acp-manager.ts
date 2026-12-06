@@ -10,14 +10,14 @@ import type {
   SessionUpdate,
 } from "@agentclientprotocol/sdk";
 
-import agentConfig from "../shared/agents/config.json";
-import { HostAcpConnection } from "./host-acp.js";
+import agentConfig from "../../shared/agents/config.json";
+import { HostAcpConnection } from "./acp.js";
 import type {
   HostAcpSession,
   HostAgentLaunch,
   HostHistoryEntry,
   HostPromptImage,
-} from "./host-acp.js";
+} from "./acp.js";
 
 export type HostAcpEvent =
   | {
@@ -97,9 +97,10 @@ const launchFrom = async (
   };
 };
 
-/** Owns one ACP process per Agent and Workspace and leaves interactions pending for clients. */
+/** Owns Agent sessions in the Host and leaves interactions pending for clients. */
 export class HostAcpManager {
   private readonly connections = new Map<string, HostAcpConnection>();
+  private readonly sessionConnections = new Map<string, HostAcpConnection>();
   private readonly sessionWorkspaces = new Map<string, string>();
   private readonly elicitations = new Map<
     string,
@@ -133,10 +134,28 @@ export class HostAcpManager {
   }
 
   async create(agentId: string, cwd: string): Promise<HostAcpSession> {
-    const connection = await this.connection(agentId, cwd);
-    const session = await connection.create(cwd);
-    this.remember(agentId, session.sessionId, cwd);
-    return session;
+    // MagPi closes other unprompted sessions on session/new; keep each Thread's process alive.
+    // shortcut: idle MagPi Threads retain processes, evict them if memory grows with Thread count.
+    const dedicated = agentId === "magpi-acp";
+    const connection = dedicated
+      ? await this.newConnection(agentId, cwd)
+      : await this.connection(agentId, cwd);
+    try {
+      const session = await connection.create(cwd);
+      this.remember(agentId, session.sessionId, cwd);
+      if (dedicated) {
+        this.sessionConnections.set(
+          `${agentId}\0${session.sessionId}`,
+          connection
+        );
+      }
+      return session;
+    } catch (error) {
+      if (dedicated) {
+        connection.dispose();
+      }
+      throw error;
+    }
   }
 
   async forkMessage(
@@ -148,6 +167,10 @@ export class HostAcpManager {
     const connection = await this.sessionConnection(agentId, sessionId);
     const session = await connection.forkMessage(sessionId, cwd, messageId);
     this.remember(agentId, session.sessionId, cwd);
+    const original = this.sessionConnections.get(`${agentId}\0${sessionId}`);
+    if (original) {
+      this.sessionConnections.set(`${agentId}\0${session.sessionId}`, original);
+    }
     return session;
   }
 
@@ -257,11 +280,28 @@ export class HostAcpManager {
     pending.resolve(response);
   }
 
+  release(agentId: string, sessionId: string): void {
+    const key = `${agentId}\0${sessionId}`;
+    const connection = this.sessionConnections.get(key);
+    this.sessionConnections.delete(key);
+    this.sessionWorkspaces.delete(key);
+    if (
+      connection &&
+      ![...this.sessionConnections.values()].includes(connection)
+    ) {
+      connection.dispose();
+    }
+  }
+
   dispose(): void {
-    for (const connection of this.connections.values()) {
+    for (const connection of new Set([
+      ...this.connections.values(),
+      ...this.sessionConnections.values(),
+    ])) {
       connection.dispose();
     }
     this.connections.clear();
+    this.sessionConnections.clear();
     this.sessionWorkspaces.clear();
   }
 
@@ -282,7 +322,10 @@ export class HostAcpManager {
     if (cwd === undefined) {
       throw new Error("Agent session is not loaded in the Host");
     }
-    return await this.connection(agentId, cwd);
+    return (
+      this.sessionConnections.get(`${agentId}\0${sessionId}`) ??
+      (await this.connection(agentId, cwd))
+    );
   }
 
   private async connection(
@@ -294,8 +337,17 @@ export class HostAcpManager {
     if (existing) {
       return existing;
     }
+    const connection = await this.newConnection(agentId, cwd);
+    this.connections.set(key, connection);
+    return connection;
+  }
+
+  private async newConnection(
+    agentId: string,
+    cwd: string
+  ): Promise<HostAcpConnection> {
     const launch = await launchFrom(this.profilePath, agentId);
-    const connection = new HostAcpConnection(
+    return new HostAcpConnection(
       { ...launch, cwd },
       {
         elicitation: async (request) =>
@@ -316,8 +368,6 @@ export class HostAcpManager {
         },
       }
     );
-    this.connections.set(key, connection);
-    return connection;
   }
 
   private async waitForPermission(

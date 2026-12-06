@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, test, vi } from "vitest";
 
-import type { AgentStatus } from "./agents/manager";
+import type { AgentStatus } from "./agents/service";
 import { exec } from "./exec";
 import { isNonEmpty } from "./present";
 import { projectsFixture } from "./projects/projects-fixture";

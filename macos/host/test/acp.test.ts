@@ -12,6 +12,7 @@ import {
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import type {
   RequestPermissionResponse,
@@ -19,8 +20,8 @@ import type {
 } from "@agentclientprotocol/sdk";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { HostAcpConnection } from "./host-acp";
-import { HostAcpManager } from "./host-acp-manager";
+import { HostAcpConnection, userShellEnvironment } from "../acp";
+import { HostAcpManager } from "../acp-manager";
 
 const roots: string[] = [];
 
@@ -70,6 +71,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   } else if (message.method === "session/set_config_option") {
     send({ id: message.id, result: {} });
   } else if (message.method === "session/prompt") {
+    if (process.env.MISCHIEF_TEST_PROMPT_LOG) appendFileSync(process.env.MISCHIEF_TEST_PROMPT_LOG, JSON.stringify(message.params.prompt) + "\n");
     if (message.params.prompt[0]?.text?.startsWith("Hello image") && (message.params.prompt[1]?.type !== "image" || message.params.prompt[2]?.type !== "resource")) {
       send({ id: message.id, error: { code: -32602, message: "Missing image or context" } });
       return;
@@ -95,19 +97,46 @@ describe("Host ACP connection", () => {
     );
   });
 
+  test("loads the user shell environment and rejects a failed shell", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-shell-env-"));
+    roots.push(root);
+    const shell = path.join(root, "shell");
+    await writeFile(
+      shell,
+      '#!/bin/sh\nexport PATH=/custom/bin:/usr/bin\nexec /bin/sh -c "$2"\n',
+      { mode: 0o700 }
+    );
+    expect(
+      userShellEnvironment(shell, {
+        MISCHIEF_HOST_SOCKET: "/tmp/host.sock",
+        PATH: "/usr/bin:/bin",
+      })
+    ).toMatchObject({
+      MISCHIEF_HOST_SOCKET: "/tmp/host.sock",
+      PATH: "/custom/bin:/usr/bin",
+    });
+    expect(() => userShellEnvironment(path.join(root, "missing"), {})).toThrow(
+      "Could not load the user shell environment"
+    );
+  });
+
   test("owns Agent sessions and keeps permission requests pending", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "mischief-host-acp-"));
     roots.push(root);
     const script = path.join(root, "fake-agent.mjs");
+    const workspace = path.join(root, "workspace");
+    const promptLog = path.join(root, "prompt.jsonl");
+    await mkdir(workspace);
     await writeFile(script, fakeAgent);
-    await writeFile(path.join(root, "context.txt"), "context");
+    await writeFile(path.join(workspace, "context.txt"), "context");
+    await writeFile(path.join(root, "secret.txt"), "do not attach");
     const updates: { sessionId: string; update: SessionUpdate }[] = [];
     const pendingPermission = deferred<RequestPermissionResponse>();
     const connection = new HostAcpConnection(
       {
         args: [script],
         command: process.execPath,
-        env: { PATH: "/usr/bin:/bin" },
+        env: { MISCHIEF_TEST_PROMPT_LOG: promptLog, PATH: "/usr/bin:/bin" },
       },
       {
         elicitation: async () => await Promise.resolve({ action: "cancel" }),
@@ -121,20 +150,22 @@ describe("Host ACP connection", () => {
       }
     );
     try {
-      const session = await connection.create(root);
+      const session = await connection.create(workspace);
       await connection.authenticate("login");
       expect({
-        history: await connection.history(root),
+        history: await connection.history(workspace),
         sessionId: session.sessionId,
       }).toStrictEqual({
-        history: [{ cwd: root, sessionId: "old-session", title: "Previous" }],
+        history: [
+          { cwd: workspace, sessionId: "old-session", title: "Previous" },
+        ],
         sessionId: "session-1",
       });
-      await connection.load(session.sessionId, root);
+      await connection.load(session.sessionId, workspace);
       await connection.setConfig(session.sessionId, "model", "fast");
       let finished = false;
       const prompt = connection
-        .prompt(session.sessionId, "Hello image @context.txt", [
+        .prompt(session.sessionId, "Hello image @context.txt @../secret.txt", [
           { data: "aGVsbG8=", mimeType: "image/png" },
         ])
         .then((result) => {
@@ -150,6 +181,16 @@ describe("Host ACP connection", () => {
       });
       await expect(prompt).resolves.toBe("completed");
       expect(updates[0]?.sessionId).toBe(session.sessionId);
+      const sent = await readFile(promptLog, "utf-8");
+      expect({
+        hasContext: sent.includes('"text":"context"'),
+        leaksSecret: sent.includes("do not attach"),
+        resourceCount: sent.match(/"type":"resource"/gu)?.length ?? 0,
+      }).toStrictEqual({
+        hasContext: true,
+        leaksSecret: false,
+        resourceCount: 1,
+      });
     } finally {
       connection.dispose();
     }
@@ -270,6 +311,60 @@ describe("Host ACP connection", () => {
     }
   });
 
+  test("keeps an unprompted MagPi session alive when another Thread starts", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-magpi-sessions-"));
+    roots.push(root);
+    const profile = path.join(root, "profile");
+    const script = path.join(
+      profile,
+      "agents/magpi-acp/versions/1.0.0/node_modules/magpi-acp/dist/index.js"
+    );
+    await mkdir(path.dirname(script), { recursive: true });
+    await writeFile(
+      script,
+      String.raw`
+import readline from "node:readline";
+let next = 0;
+let active;
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ id: message.id, result: { agentCapabilities: {}, protocolVersion: 1 } });
+  } else if (message.method === "session/new") {
+    active = String(process.pid) + "-" + ++next;
+    send({ id: message.id, result: { sessionId: active } });
+  } else if (message.method === "session/prompt") {
+    send(message.params.sessionId === active
+      ? { id: message.id, result: { stopReason: "end_turn" } }
+      : { id: message.id, error: { code: -32602, message: "Invalid params" } });
+  }
+});
+`
+    );
+    await writeFile(
+      path.join(profile, "agents/magpi-acp/active.json"),
+      JSON.stringify({ version: "1.0.0" })
+    );
+    const manager = new HostAcpManager(profile, () => {});
+    try {
+      const first = await manager.create("magpi-acp", root);
+      const second = await manager.create("magpi-acp", root);
+      await expect(
+        manager.prompt("magpi-acp", first.sessionId, "hello", [])
+      ).resolves.toBe("completed");
+      manager.release("magpi-acp", second.sessionId);
+      await expect(
+        manager.prompt("magpi-acp", first.sessionId, "again", [])
+      ).resolves.toBe("completed");
+      await expect(
+        manager.prompt("magpi-acp", second.sessionId, "gone", [])
+      ).rejects.toThrow("not loaded");
+    } finally {
+      manager.dispose();
+    }
+  });
+
   test("starts the Agent after the Host's working directory is replaced", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "mischief-host-cwd-"));
     const script = path.join(tmpdir(), `mischief-agent-cwd-${process.pid}.mjs`);
@@ -326,7 +421,7 @@ describe("Host ACP connection", () => {
     );
     const resources = path.join(
       import.meta.dirname,
-      "dist/Mischief.app/Contents/Resources"
+      "../../dist/Mischief.app/Contents/Resources"
     );
     const host = spawn(
       path.join(resources, "node"),
@@ -503,9 +598,10 @@ describe("Host ACP connection", () => {
       // oxlint-disable-next-line vitest/max-expects -- verify the Host persisted the same fork returned over the socket.
       expect(
         JSON.parse(
-          await readFile(
-            path.join(profilePath, "profile-db-v1/threads", `${forkId}.json`),
-            "utf-8"
+          String(
+            new DatabaseSync(path.join(profilePath, "threads.sqlite"))
+              .prepare("SELECT record FROM threads WHERE id = ?")
+              .get(forkId)?.record
           )
         )
       ).toMatchObject({

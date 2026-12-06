@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 
-import type { AgentService } from "./manager";
+import type { AgentService } from "./service";
 import { AGENTS } from "./update";
 import type { AgentId } from "./update";
 

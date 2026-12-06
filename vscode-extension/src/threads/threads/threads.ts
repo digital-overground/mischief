@@ -1,13 +1,11 @@
 import { randomUUID } from "node:crypto";
 
-import { LEGACY_THREAD_AGENT, isAgentId } from "../../agents/update";
+import { isThreadData } from "../../../../shared/threads/record";
+import type { ThreadData } from "../../../../shared/threads/record";
 import type { AgentId } from "../../agents/update";
+import type { HostEvent } from "../../host/host-client";
 import { isDefined, isNonEmpty, isNonZero } from "../../present";
-import type {
-  DatabaseThread,
-  ProfileDatabase,
-  ProfileDatabaseChange,
-} from "../../profile-database/profile-database";
+import type { ProfileDatabase } from "../../profile-database/profile-database";
 import type {
   AgentSessionOperations,
   AgentTreeNavigationOptions,
@@ -73,7 +71,7 @@ interface StoredThread {
   workspace: string;
   sessionId?: string;
   name: string;
-  owner?: "host";
+  owner: "host";
   createdAt: string;
   updatedAt: string;
   status: ThreadStatus;
@@ -162,6 +160,8 @@ export class Threads {
   private readonly runtimes = new Map<string, Runtime>();
   private readonly listeners = new Set<(change?: ThreadsChange) => void>();
   private readonly stopDatabaseListener: () => void;
+  private readonly stopHostListener: () => void;
+  private readonly pendingHostCreation = new Set<string>();
   private workspace?: string;
   private selectedId?: string;
   private viewedId?: string;
@@ -170,32 +170,70 @@ export class Threads {
   private draftAgentExplicit = false;
   private draftMessages: string[] = [];
   private preferredAgent?: AgentId;
-  private readonly newThreadOwner?: "host";
-
   constructor(
     database: ProfileDatabase,
     createConnection: AgentConnectionFactory,
-    preferredAgent?: AgentId,
-    newThreadOwner?: "host"
+    preferredAgent: AgentId | undefined,
+    host: { onEvent: (listener: (event: HostEvent) => void) => () => void }
   ) {
     this.createConnection = createConnection;
     this.database = database;
     this.preferredAgent = preferredAgent;
-    this.newThreadOwner = newThreadOwner;
     this.draftAgentId = preferredAgent;
-    this.stored = database
-      .snapshot()
-      .threads.map((record) => Threads.copyRecord(record));
+    this.stored = [];
     this.stopDatabaseListener = database.onChange(() => {
-      const current = this.workspace;
-      this.stored = [
-        ...this.stored.filter((record) => record.workspace === current),
-        ...database
-          .snapshot()
-          .threads.filter((record) => record.workspace !== current)
-          .map((record) => Threads.copyRecord(record)),
-      ];
       this.queueSelectionSync();
+      this.emit();
+    });
+    this.stopHostListener = host.onEvent((event) => {
+      if (event.type !== "threads" || !Array.isArray(event.threads)) {
+        return;
+      }
+      const entries: unknown[] = event.threads;
+      if (!entries.every((entry): entry is ThreadData => isThreadData(entry))) {
+        return;
+      }
+      const previous = new Map(
+        this.stored.map((record) => [record.id, record])
+      );
+      const incoming = entries.map((source) => {
+        this.pendingHostCreation.delete(source.id);
+        const existing = previous.get(source.id);
+        if (existing) {
+          delete existing.error;
+          delete existing.retryText;
+          delete existing.retryHasImages;
+          delete existing.sessionId;
+          delete existing.manualName;
+          delete existing.usage;
+          Object.assign(existing, source);
+          const runtime = this.runtimes.get(source.id);
+          if (runtime && runtime.pending.length === 0) {
+            runtime.status = source.status;
+          }
+          return existing;
+        }
+        return Threads.copyRecord(source);
+      });
+      this.stored = [
+        ...incoming,
+        ...this.stored.filter(
+          (record) =>
+            this.pendingHostCreation.has(record.id) &&
+            !incoming.some((entry) => entry.id === record.id)
+        ),
+      ];
+      if (isNonEmpty(this.selectedId) && !this.findRecord(this.selectedId)) {
+        this.runtimes.get(this.selectedId)?.connection.dispose();
+        this.runtimes.delete(this.selectedId);
+        const [next] = this.records();
+        this.selectedId = next?.id;
+        this.viewedId = this.selectedId;
+        this.draft = !isDefined(next);
+        if (isDefined(next)) {
+          void this.load(next);
+        }
+      }
       this.emit();
     });
   }
@@ -206,21 +244,7 @@ export class Threads {
     this.draftAgentExplicit = false;
     this.workspace = workspace;
     this.viewedId = undefined;
-    this.stored = this.database
-      .snapshot()
-      .threads.map((record) => Threads.copyRecord(record));
     const records = this.records();
-    const stopped = records.filter(
-      (record) => record.status === "running" || record.status === "waiting"
-    );
-    for (const record of stopped) {
-      record.status = "idle";
-    }
-    await Promise.all(
-      stopped.map(async (record) => {
-        await this.persist(record);
-      })
-    );
     const selection = this.database
       .snapshot()
       .selections.find((candidate) => candidate.workspace === workspace);
@@ -288,7 +312,6 @@ export class Threads {
             ? { preview: entry.preview, previewRole: entry.previewRole }
             : {}),
           agentId,
-          ...(entry.owner === undefined ? {} : { owner: entry.owner }),
           sessionId: entry.sessionId,
           title:
             entry.title !== undefined && entry.title.trim().length > 0
@@ -333,7 +356,7 @@ export class Threads {
       createdAt: now,
       id: randomUUID(),
       name: entry.title,
-      ...(entry.owner === undefined ? {} : { owner: entry.owner }),
+      owner: "host",
       sessionId: entry.sessionId,
       status: "idle",
       updatedAt: entry.updatedAt ?? now,
@@ -383,14 +406,13 @@ export class Threads {
       createdAt: now,
       id: randomUUID(),
       name: "New Thread",
-      ...(this.newThreadOwner === undefined
-        ? {}
-        : { owner: this.newThreadOwner }),
+      owner: "host",
       status: "idle",
       updatedAt: now,
       workspace: this.workspace,
     };
     this.stored.unshift(record);
+    this.pendingHostCreation.add(record.id);
     this.selectedId = record.id;
     this.viewedId = record.id;
     record.unread = false;
@@ -415,7 +437,6 @@ export class Threads {
     this.viewedId = id;
     record.unread = false;
     this.draft = false;
-    await this.persist(record);
     await this.selectThread(record.workspace, id);
     this.emit();
     await this.load(record);
@@ -433,17 +454,13 @@ export class Threads {
       }
       this.viewedId = undefined;
     }
-    const runtime =
-      this.runtimes.get(id) ??
-      (record.owner === "host" ? this.runtime(record) : undefined);
+    const runtime = this.runtimes.get(id) ?? this.runtime(record);
     if (!removedFromHost) {
       await runtime?.connection.remove?.();
     }
     runtime?.connection.dispose();
     this.runtimes.delete(id);
     this.stored = this.stored.filter((thread) => thread.id !== id);
-    await this.apply({ id, type: "removeThread" });
-
     if (this.selectedId === id) {
       const [next] = this.records();
       this.selectedId = next?.id;
@@ -471,7 +488,6 @@ export class Threads {
     await this.runtime(record).connection.rename?.(title);
     record.name = title;
     record.manualName = true;
-    await this.persist(record);
     this.emit();
   }
 
@@ -544,15 +560,14 @@ export class Threads {
         createdAt: now,
         id: randomUUID(),
         name: "New Thread",
-        ...(this.newThreadOwner === undefined
-          ? {}
-          : { owner: this.newThreadOwner }),
+        owner: "host",
         retryText: message,
         status: "idle",
         updatedAt: now,
         workspace: this.workspace,
       };
       this.stored.unshift(record);
+      this.pendingHostCreation.add(record.id);
       this.selectedId = record.id;
       this.draft = false;
       registration = this.register(record);
@@ -582,7 +597,6 @@ export class Threads {
     record.error = undefined;
     record.authentication = undefined;
     record.updatedAt = new Date().toISOString();
-    void this.persist(record);
     this.emit();
 
     if (runtime.pending.length === 1) {
@@ -601,7 +615,6 @@ export class Threads {
       return;
     }
     let completed = false;
-    let clearRetryImages = false;
     try {
       await runtime.registration;
       runtime.registration = undefined;
@@ -623,7 +636,6 @@ export class Threads {
         archiveCompletedPlan(runtime.items);
         completed = true;
       }
-      clearRetryImages = record.retryHasImages === true;
       record.retryText = undefined;
       record.retryHasImages = undefined;
       runtime.retryImages = undefined;
@@ -636,16 +648,6 @@ export class Threads {
         record.error = errorMessage(error);
         record.retryText = pending.text;
         runtime.retryImages = pending.images;
-        if (
-          this.stored.includes(record) &&
-          (pending.images.length > 0 || record.retryHasImages === true)
-        ) {
-          await this.database.saveRetryImages(
-            record.workspace,
-            record.id,
-            pending.images
-          );
-        }
         record.retryHasImages = pending.images.length ? true : undefined;
         record.authentication =
           agentAuthentication(error) ?? record.authentication;
@@ -665,10 +667,6 @@ export class Threads {
       if (completed && runtime.status === "idle" && !runtime.interaction) {
         record.unread = this.viewedId !== record.id;
       }
-    }
-    await this.persist(record);
-    if (clearRetryImages && this.stored.includes(record)) {
-      await this.database.saveRetryImages(record.workspace, record.id, []);
     }
     const [next] = runtime.pending;
     const nextItem =
@@ -756,11 +754,10 @@ export class Threads {
     }
     if (record.retryText !== undefined) {
       const runtime = this.runtimes.get(record.id);
-      const images =
-        runtime?.retryImages ??
-        (record.retryHasImages === true
-          ? await this.database.readRetryImages(record.workspace, record.id)
-          : []);
+      const images = runtime?.retryImages ?? [];
+      if (record.retryHasImages === true && images.length === 0) {
+        throw new Error("Retry the image prompt with its attachments");
+      }
       runtime?.connection.dispose();
       this.runtimes.delete(record.id);
       if (hasSessionId(record)) {
@@ -817,10 +814,6 @@ export class Threads {
       }
     }
     await runtime.connection.setConfig(record.sessionId, configId, value);
-    if (record.owner !== "host") {
-      option.currentValue = value;
-      this.emit();
-    }
   }
 
   respond(id: string, response: ThreadInteractionResponse): void {
@@ -849,7 +842,6 @@ export class Threads {
       runtime.interaction = undefined;
       stopStreaming(runtime);
       runtime.status = "running";
-      void this.persist(record);
       this.emit();
       resolve(selected);
       return;
@@ -868,7 +860,6 @@ export class Threads {
       runtime.interaction = undefined;
       stopStreaming(runtime);
       runtime.status = "running";
-      void this.persist(record);
       this.emit();
       resolve(result);
     }
@@ -883,7 +874,6 @@ export class Threads {
       return;
     }
     await Threads.cancelRuntime(record, runtime);
-    await this.persist(record);
     this.emit();
   }
 
@@ -925,14 +915,13 @@ export class Threads {
         createdAt: now,
         id: forkId,
         name: `${record.name} (fork)`,
-        ...(record.owner === undefined ? {} : { owner: record.owner }),
+        owner: "host",
         sessionId: setup.sessionId,
         status: "idle",
         updatedAt: now,
         workspace: record.workspace,
       };
       this.stored.unshift(fork);
-      await this.persist(fork);
       if (this.selectedId === record.id) {
         this.selectedId = fork.id;
         this.viewedId = fork.id;
@@ -1047,7 +1036,6 @@ export class Threads {
         }
         runtime.closing = true;
         await Threads.cancelRuntime(record, runtime, false);
-        await this.persist(record);
         runtime.connection.dispose();
         this.runtimes.delete(record.id);
       })
@@ -1072,7 +1060,6 @@ export class Threads {
       return;
     }
     record.unread = false;
-    void this.persist(record);
     this.emit();
   }
 
@@ -1201,6 +1188,7 @@ export class Threads {
   }
 
   async dispose(): Promise<void> {
+    this.stopHostListener();
     this.stopDatabaseListener();
     await this.closeWorkspace();
     await this.persistence;
@@ -1292,7 +1280,6 @@ export class Threads {
     } finally {
       runtime.setup = undefined;
     }
-    await this.persist(record);
     this.emit();
   }
 
@@ -1324,7 +1311,6 @@ export class Threads {
       record.error = errorMessage(error);
       record.authentication = agentAuthentication(error);
     }
-    await this.persist(record);
     this.emit();
   }
 
@@ -1351,7 +1337,6 @@ export class Threads {
               stopStreaming(active);
               active.status = "error";
             }
-            void this.persist(record);
             this.emit();
           },
           interactionResolved: (id) => {
@@ -1370,7 +1355,6 @@ export class Threads {
             ) {
               record.name = update.name;
               record.manualName = update.manualName ?? true;
-              void this.persist(record);
               this.emit();
             }
           },
@@ -1381,14 +1365,10 @@ export class Threads {
           },
         },
         record.agentId,
-        {
-          ...(record.owner === undefined ? {} : { owner: record.owner }),
-          threadId: record.id,
-        }
+        { owner: "host", threadId: record.id }
       ),
       drafts: [],
       items: [],
-      ...(record.owner === "host" ? { updates: [] } : {}),
       operations: {
         branchSummary: false,
         forkMessage: false,
@@ -1397,6 +1377,7 @@ export class Threads {
       pending: [],
       status: record.status,
       streaming: false,
+      updates: [],
     };
     this.runtimes.set(record.id, runtime);
     return runtime;
@@ -1418,7 +1399,6 @@ export class Threads {
       message: request.message,
       options: request.options,
     };
-    void this.persist(record);
     this.emit();
     // oxlint-disable-next-line promise/avoid-new
     return await new Promise((resolve) => {
@@ -1443,7 +1423,6 @@ export class Threads {
       kind: "elicitation",
       message: request.message,
     };
-    void this.persist(record);
     this.emit();
     // oxlint-disable-next-line promise/avoid-new
     return await new Promise((resolve) => {
@@ -1492,14 +1471,12 @@ export class Threads {
     if (update.type === "usage") {
       runtime.usage = update.usage;
       record.usage = update.usage;
-      void this.persist(record);
     } else if (update.type === "commands") {
       runtime.commands = update.commands;
     } else if (update.type === "config") {
       runtime.configOptions = update.options;
     } else if (update.type === "sessionInfo") {
       const title = update.title?.trim();
-      let changed = false;
       if (
         record.manualName !== true &&
         isNonEmpty(title) &&
@@ -1507,7 +1484,6 @@ export class Threads {
         !/[\r\n]/u.test(title)
       ) {
         record.name = title;
-        changed = true;
       }
       if (
         isNonEmpty(update.updatedAt) &&
@@ -1515,10 +1491,6 @@ export class Threads {
         Number.isFinite(Date.parse(update.updatedAt))
       ) {
         record.updatedAt = update.updatedAt;
-        changed = true;
-      }
-      if (changed) {
-        void this.persist(record);
       }
     }
     if (
@@ -1575,7 +1547,6 @@ export class Threads {
       if (focus) {
         this.emit({ type: "remoteSelection" });
       }
-      await this.persist(record);
       await this.load(record);
       this.emit();
     })();
@@ -1649,15 +1620,16 @@ export class Threads {
     return record;
   }
 
-  private static copyRecord(record: DatabaseThread): StoredThread {
+  private static copyRecord(record: ThreadData): StoredThread {
     return {
       ...record,
-      agentId: isAgentId(record.agentId) ? record.agentId : LEGACY_THREAD_AGENT,
       ...(record.usage ? { usage: { ...record.usage } } : {}),
     };
   }
 
-  private async apply(change: ProfileDatabaseChange): Promise<void> {
+  private async apply(
+    change: Parameters<ProfileDatabase["apply"]>[0]
+  ): Promise<void> {
     const previous = this.persistence;
     const operation = (async () => {
       await previous;
@@ -1673,19 +1645,7 @@ export class Threads {
     await operation;
   }
 
-  private async persist(record: StoredThread): Promise<void> {
-    if (!this.stored.includes(record)) {
-      return;
-    }
-    record.status = this.runtimes.get(record.id)?.status ?? record.status;
-    await this.apply({
-      thread: Threads.copyRecord(record),
-      type: "putThread",
-    });
-  }
-
   private async register(record: StoredThread): Promise<void> {
-    await this.persist(record);
     await this.selectThread(record.workspace, record.id);
   }
 

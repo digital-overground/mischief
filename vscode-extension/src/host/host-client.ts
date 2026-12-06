@@ -112,6 +112,7 @@ export class HostClient {
   >();
   private connectionStatus: HostConnectionStatus = { state: "connecting" };
   private readonly listeners = new Set<(event: HostEvent) => void>();
+  private latestThreads?: HostEvent;
   private readonly options: HostClientOptions;
   private pendingInput = "";
   private readonly queuedEvents: HostEvent[] = [];
@@ -120,7 +121,10 @@ export class HostClient {
   private socket?: Socket;
 
   private constructor(options: HostClientOptions) {
-    this.options = options;
+    this.options = {
+      ...options,
+      socketPath: options.socketPath ?? process.env.MISCHIEF_HOST_SOCKET,
+    };
   }
 
   static async connect(options: HostClientOptions = {}): Promise<HostClient> {
@@ -154,8 +158,12 @@ export class HostClient {
 
   onEvent(listener: (event: HostEvent) => void): () => void {
     this.listeners.add(listener);
-    for (const event of this.queuedEvents.splice(0)) {
+    const queued = this.queuedEvents.splice(0);
+    for (const event of queued) {
       listener(event);
+    }
+    if (this.latestThreads && !queued.includes(this.latestThreads)) {
+      listener(this.latestThreads);
     }
     return () => {
       this.listeners.delete(listener);
@@ -205,10 +213,12 @@ export class HostClient {
       path.join(homedir(), "Library/Application Support/Mischief/host.sock");
     const deadline = Date.now() + timeoutMs;
     let lastError: unknown;
-    try {
-      await (this.options.start ?? startLaunchdHost)();
-    } catch (error) {
-      lastError = error;
+    if (this.options.start || this.options.socketPath === undefined) {
+      try {
+        await (this.options.start ?? startLaunchdHost)();
+      } catch (error) {
+        lastError = error;
+      }
     }
     while (!this.closed && Date.now() < deadline) {
       try {
@@ -337,6 +347,9 @@ export class HostClient {
       return;
     }
     const event: HostEvent = { ...message, type: message.type };
+    if (event.type === "threads") {
+      this.latestThreads = event;
+    }
     if (this.listeners.size === 0) {
       if (this.queuedEvents.length >= 1000) {
         this.socket?.destroy(

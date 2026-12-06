@@ -1,27 +1,6 @@
-import type {
-  AvailableCommand,
-  ClientContext,
-  SessionConfigOption,
-  SessionUpdate,
-} from "@agentclientprotocol/sdk";
+import type { AvailableCommand, SessionUpdate } from "@agentclientprotocol/sdk";
 
-import type {
-  AgentAuthentication,
-  AgentHistoryEntry,
-  ThreadCommand,
-} from "../model";
-
-export interface AgentImplementation {
-  name: string;
-  title?: string;
-  version?: string;
-}
-
-export interface AgentLaunch {
-  command: string;
-  args: string[];
-  env?: Record<string, string>;
-}
+import type { AgentHistoryEntry, ThreadCommand } from "../model";
 
 export interface AgentSessionOperations {
   branchSummary: boolean;
@@ -30,7 +9,6 @@ export interface AgentSessionOperations {
 }
 
 export interface AcpExtension {
-  operations?: (capabilities: unknown) => Partial<AgentSessionOperations>;
   messageKind?: (
     update: SessionUpdate,
     meta?: Record<string, unknown> | null
@@ -42,27 +20,6 @@ export interface AcpExtension {
   sessionPreview?: (
     meta: Record<string, unknown> | null | undefined
   ) => Pick<AgentHistoryEntry, "preview" | "previewRole">;
-  authentication?: (
-    error: unknown,
-    launch: AgentLaunch,
-    advertised: unknown[]
-  ) => AgentAuthentication | undefined;
-  forkMessage?: (
-    agent: ClientContext,
-    sessionId: string,
-    cwd: string,
-    messageId: string
-  ) => Promise<{
-    sessionId: string;
-    configOptions?: SessionConfigOption[] | null;
-  }>;
-  navigateTreeMessage?: (
-    agent: ClientContext,
-    sessionId: string,
-    messageId: string,
-    options: AgentTreeNavigationOptions
-  ) => Promise<AgentTreeNavigationResult>;
-  missingCapabilities?: (capabilities: unknown) => string[];
 }
 
 export interface AgentTreeNavigationOptions {

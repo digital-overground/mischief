@@ -1,4 +1,4 @@
-import type { AgentService, AgentStatus } from "../agents/manager";
+import type { AgentService, AgentStatus } from "../agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "../agents/update";
 import type { AgentId } from "../agents/update";
 import type { HostClient } from "./host-client";
@@ -122,11 +122,6 @@ export class HostAgentService implements AgentService {
 
   snapshot(): AgentStatus[] {
     return AGENT_IDS.map((id) => ({ ...this.require(id) }));
-  }
-
-  startAutoUpdates(): void {
-    // Agent updates remain disabled until the Host can stage them around active turns.
-    this.emit();
   }
 
   dispose(): void {

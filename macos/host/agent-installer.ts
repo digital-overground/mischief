@@ -4,11 +4,11 @@ import { once } from "node:events";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import agentConfig from "../shared/agents/config.json";
-import { isAgentId } from "../shared/threads/record.js";
-import type { AgentId } from "../shared/threads/record.js";
-import { HostAcpConnection } from "./host-acp.js";
-import type { HostAgentLaunch } from "./host-acp.js";
+import agentConfig from "../../shared/agents/config.json";
+import { isAgentId } from "../../shared/threads/record.js";
+import type { AgentId } from "../../shared/threads/record.js";
+import { HostAcpConnection } from "./acp.js";
+import type { HostAgentLaunch } from "./acp.js";
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[\dA-Za-z.-]+)?$/u;
 const exists = async (target: string): Promise<boolean> => {
@@ -236,6 +236,8 @@ export class HostAgentInstaller {
       await this.runNpm(
         [
           "install",
+          "--prefix",
+          staged,
           "--no-package-lock",
           "--ignore-scripts",
           "--no-audit",

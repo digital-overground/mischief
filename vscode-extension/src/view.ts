@@ -22,7 +22,7 @@ import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import * as vscode from "vscode";
 
 import { requestAgentInstall } from "./agents/install";
-import type { AgentService, AgentStatus } from "./agents/manager";
+import type { AgentService, AgentStatus } from "./agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "./agents/update";
 import type { AgentId } from "./agents/update";
 import type { HostConnectionStatus } from "./host/host-client";

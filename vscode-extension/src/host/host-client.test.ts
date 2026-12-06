@@ -14,7 +14,8 @@ const servers: Server[] = [];
 const sockets: Socket[] = [];
 
 const serve = async (
-  version = 1
+  version = 1,
+  threads?: unknown[]
 ): Promise<{ server: Server; socketPath: string }> => {
   const root = await mkdtemp(path.join(tmpdir(), "mischief-host-client-"));
   roots.push(root);
@@ -37,7 +38,7 @@ const serve = async (
           message.type === "hello"
         ) {
           socket.write(
-            `${JSON.stringify({ type: "hello", version })}\n${JSON.stringify({ pid: 42, type: "state" })}\n`
+            `${JSON.stringify({ type: "hello", version })}\n${JSON.stringify({ pid: 42, type: "state" })}\n${threads ? `${JSON.stringify({ threads, type: "threads" })}\n` : ""}`
           );
         } else if (
           typeof message === "object" &&
@@ -70,6 +71,7 @@ const serve = async (
 
 describe("Host client", () => {
   afterEach(async () => {
+    vi.unstubAllEnvs();
     for (const socket of sockets.splice(0)) {
       socket.destroy();
     }
@@ -115,6 +117,70 @@ describe("Host client", () => {
       expect(failure).toMatchObject({
         authentication: { label: "Log in", methodId: "login" },
         message: "Expected failure",
+      });
+    } finally {
+      client.close();
+    }
+  });
+
+  test("uses the Host socket from the environment", async () => {
+    const { socketPath } = await serve(1, [{ id: "isolated-thread" }]);
+    vi.stubEnv("MISCHIEF_HOST_SOCKET", socketPath);
+    let client: HostClient | undefined;
+    try {
+      client = await HostClient.connect({ timeoutMs: 500 });
+      let received = false;
+      client.onEvent((event) => {
+        if (event.type === "threads" && Array.isArray(event.threads)) {
+          const threads: unknown[] = event.threads;
+          received = threads.some(
+            (thread) =>
+              typeof thread === "object" &&
+              thread !== null &&
+              "id" in thread &&
+              thread.id === "isolated-thread"
+          );
+        }
+      });
+      await vi.waitFor(() => {
+        expect(received).toBeTruthy();
+      });
+    } finally {
+      client?.close();
+    }
+  });
+
+  test("replays the latest Thread list to a subscriber added after connection", async () => {
+    const { socketPath } = await serve(1, [{ id: "thread-from-host" }]);
+    const client = await HostClient.connect({
+      socketPath,
+      start: async () => {
+        await Promise.resolve();
+      },
+    });
+    try {
+      const first: unknown[] = [];
+      client.onEvent((event) => {
+        first.push(event);
+      });
+      await vi.waitFor(() => {
+        expect(
+          first.some(
+            (event) =>
+              typeof event === "object" &&
+              event !== null &&
+              "type" in event &&
+              event.type === "threads"
+          )
+        ).toBeTruthy();
+      });
+      const second: unknown[] = [];
+      client.onEvent((event) => {
+        second.push(event);
+      });
+      expect(second).toContainEqual({
+        threads: [{ id: "thread-from-host" }],
+        type: "threads",
       });
     } finally {
       client.close();

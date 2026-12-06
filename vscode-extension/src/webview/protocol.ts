@@ -1,4 +1,4 @@
-import type { AgentStatus } from "../agents/manager";
+import type { AgentStatus } from "../agents/service";
 import type { AgentId } from "../agents/update";
 import type { ProjectsSnapshot } from "../projects/projects";
 import type { PromptImage } from "../threads/model";

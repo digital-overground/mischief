@@ -10,16 +10,16 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A10000000000000000000002 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		A10000000000000000000002 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = client/main.swift; sourceTree = "<group>"; };
 		A10000000000000000000003 /* Mischief.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Mischief.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		A10000000000000000000004 /* page.tsx */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.tsx; path = page.tsx; sourceTree = "<group>"; };
-		A10000000000000000000005 /* host.ts */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.typescript; path = host.ts; sourceTree = "<group>"; };
-		A10000000000000000000017 /* library.ts */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.typescript; path = library.ts; sourceTree = "<group>"; };
-		A10000000000000000000006 /* index.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = index.html; sourceTree = "<group>"; };
+		A10000000000000000000004 /* page.tsx */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.tsx; path = client/page.tsx; sourceTree = "<group>"; };
+		A10000000000000000000005 /* host.ts */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.typescript; path = host/host.ts; sourceTree = "<group>"; };
+		A10000000000000000000017 /* library.ts */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.typescript; path = host/library.ts; sourceTree = "<group>"; };
+		A10000000000000000000006 /* index.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = client/index.html; sourceTree = "<group>"; };
 		A10000000000000000000007 /* prepare-resources.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "prepare-resources.sh"; sourceTree = "<group>"; };
 		A10000000000000000000008 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		A10000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		A10000000000000000000016 /* icon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = icon.swift; sourceTree = "<group>"; };
+		A10000000000000000000016 /* icon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = client/icon.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
