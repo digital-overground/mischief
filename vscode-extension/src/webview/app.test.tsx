@@ -993,7 +993,7 @@ describe("React webview", () => {
   test("positions the Default Agent menu under its trigger", async () => {
     const unmount = await renderApp();
     const style = document.createElement("style");
-    style.textContent = readFileSync("media/webview.css", "utf-8");
+    style.textContent = readFileSync("../shared/webview/webview.css", "utf-8");
     document.head.append(style);
     const picker = document.querySelector(".settings-agent-picker");
     const trigger = document.querySelector<HTMLButtonElement>("#default-agent");
