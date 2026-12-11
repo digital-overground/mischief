@@ -337,6 +337,27 @@ const divider = document.querySelector(
 if (!(divider instanceof HTMLElement)) {
   throw new Error("Resizable navigator divider missing");
 }
+const workspaceList = document.querySelector("#navigator-list");
+const threadLabel = workspaceList?.querySelector(".thread-row .name");
+const branchLabel = workspaceList?.querySelector(".workspace-branch");
+if (!workspaceList || !threadLabel || !branchLabel) {
+  throw new Error("Navigator overflow fixtures missing");
+}
+for (const label of [threadLabel, branchLabel]) {
+  const text = label.lastChild;
+  if (!(text instanceof Text)) {
+    throw new Error("Navigator label text missing");
+  }
+  const original = text.data;
+  text.data = `Long label ${"/long-unbroken-path".repeat(30)}`;
+  check(
+    label.scrollWidth > label.clientWidth &&
+      getComputedStyle(label).textOverflow === "ellipsis" &&
+      workspaceList.scrollWidth === workspaceList.clientWidth,
+    "Long Navigator label makes the sidebar scroll sideways"
+  );
+  text.data = original;
+}
 const initialWidth = Number(divider.getAttribute("aria-valuenow"));
 divider.dispatchEvent(
   new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })
@@ -475,20 +496,26 @@ check(
   "Focusing the empty composer removed the hint node or editing selection"
 );
 check(
-  getComputedStyle(composer, "::before").width === "2px",
-  "Empty focused composer has no visible caret fallback"
+  getComputedStyle(composer, "::before").content === "none",
+  "Empty focused composer draws a fake caret"
 );
 // oxlint-disable-next-line typescript/no-deprecated -- drive the packaged WebKit editor's real typing path.
 document.execCommand("insertText", false, "x");
 await waitFor(
-  () => getComputedStyle(composer, "::before").width !== "2px",
-  "Empty caret fallback remained after typing"
+  () => composer.textContent === "x",
+  "Typing into the empty composer did not insert text"
 );
 // oxlint-disable-next-line typescript/no-deprecated -- model Backspace in the packaged WKWebView.
 document.execCommand("delete");
 await waitFor(
-  () => getComputedStyle(composer, "::before").width === "2px",
-  "Empty caret fallback did not return after Backspace"
+  () => composer.textContent === "",
+  "Backspace did not empty the composer"
+);
+check(
+  window.getSelection()?.isCollapsed === true &&
+    composer.contains(window.getSelection()?.anchorNode ?? null) &&
+    getComputedStyle(composer, "::before").content === "none",
+  "Backspace removed the editing selection or introduced a fake caret"
 );
 composer.blur();
 await waitFor(() => {
@@ -998,12 +1025,47 @@ if (!(historyAction instanceof HTMLButtonElement)) {
 historyAction.click();
 await waitFor(
   () =>
-    document.querySelector("#history-dialog-title")?.textContent ===
+    document.querySelector('#history-dialog[open] [role="status"]') !== null,
+  "Thread History did not show its loading state"
+);
+const historyDialog = document.querySelector("#history-dialog[open]");
+const historyStatus = historyDialog?.querySelector('[role="status"]');
+if (!historyDialog || !historyStatus) {
+  throw new Error("Thread History loading state missing");
+}
+const loadingBounds = historyDialog.getBoundingClientRect();
+const statusBounds = historyStatus.getBoundingClientRect();
+const statusRange = document.createRange();
+statusRange.selectNodeContents(historyStatus);
+const textBounds = statusRange.getBoundingClientRect();
+check(
+  Math.abs(
+    textBounds.x +
+      textBounds.width / 2 -
+      (statusBounds.x + statusBounds.width / 2)
+  ) < 1 &&
+    Math.abs(
+      textBounds.y +
+        textBounds.height / 2 -
+        (statusBounds.y + statusBounds.height / 2)
+    ) < 2 &&
+    document.activeElement?.id === "history-dialog-title",
+  "Thread History loading text was not centered or the title did not receive focus"
+);
+await waitFor(
+  () =>
+    document.querySelector("#history-dialog-title")?.textContent?.trim() ===
       "Thread History" &&
     [
       ...document.querySelectorAll(".agent-dialog[open] .agent-options button"),
     ].some((button) => button.textContent?.includes("Previous smoke Thread")),
   "Thread History did not show previous Agent sessions"
+);
+const loadedBounds = historyDialog.getBoundingClientRect();
+check(
+  loadedBounds.width === loadingBounds.width &&
+    loadedBounds.height === loadingBounds.height,
+  "Thread History resized after loading"
 );
 /** @param {string} title - Thread title to find. */
 const historyRow = (title) =>
@@ -1032,11 +1094,21 @@ if (!(previousThread instanceof HTMLButtonElement)) {
   throw new Error("Previous Thread action missing");
 }
 previousThread.click();
+const expectedTitle = `Previous smoke Thread ${"x".repeat(178)}`;
 await waitFor(
   () =>
-    document.querySelector("#thread-title")?.textContent ===
-    "Previous smoke Thread",
+    (document.querySelector("#thread-title")?.textContent === expectedTitle &&
+      document
+        .querySelector("#transcript")
+        ?.textContent?.includes("History 299") === true) ||
+    document.querySelector(".thread-notice")?.textContent ===
+      "Invalid Thread name",
   "Thread History did not reopen the selected session"
+);
+check(
+  document.querySelector("#thread-title")?.textContent === expectedTitle &&
+    document.querySelector(".thread-notice") === null,
+  "Thread History did not reopen the session with a valid single-line title"
 );
 const reopenedClose = document.querySelector(".mac-thread #close-thread");
 if (!(reopenedClose instanceof HTMLButtonElement)) {

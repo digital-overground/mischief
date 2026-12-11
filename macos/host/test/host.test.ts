@@ -116,24 +116,24 @@ const configOptions = [
   { id: "model", name: "Model", type: "select", currentValue: "fast", options: [{ name: "Fast", value: "fast" }, { name: "Deep", value: "deep" }] },
   { id: "thinking", name: "Thinking", type: "select", currentValue: "low", options: [{ name: "Low", value: "low" }, { name: "High", value: "high" }] },
 ];
-const update = (id, text, kind = "agent_message_chunk") => send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: kind, messageId: id, content: { type: "text", text } } } });
+const update = (id, text, kind = "agent_message_chunk", sessionId = "ui-session") => send({ method: "session/update", params: { sessionId, update: { sessionUpdate: kind, messageId: id, content: { type: "text", text } } } });
 let activePromptId;
 readline.createInterface({ input: process.stdin }).on("line", line => {
   const m = JSON.parse(line);
   if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } } });
   else if (m.method === "session/list") {
     const now = Date.now();
-    send({ id: m.id, result: { sessions: [
-      { cwd: m.params.cwd, sessionId: "history-session", title: "Previous smoke Thread", updatedAt: new Date(now).toISOString(), _meta: { magPiAcp: { preview: "Review the login cache", previewRole: "user" } } },
+    setTimeout(() => send({ id: m.id, result: { sessions: [
+      { cwd: m.params.cwd, sessionId: "history-session", title: "Previous smoke Thread\n" + "x".repeat(220), updatedAt: new Date(now).toISOString(), _meta: { magPiAcp: { preview: "Review the login cache", previewRole: "user" } } },
       { cwd: m.params.cwd, sessionId: "history-minutes", title: "Minutes ago", updatedAt: new Date(now - 13 * 60_000).toISOString() },
       { cwd: m.params.cwd, sessionId: "history-hours", title: "Hours ago", updatedAt: new Date(now - 2 * 3_600_000).toISOString(), _meta: { magPiAcp: { preview: "Cache review complete", previewRole: "assistant" } } },
       { cwd: m.params.cwd, sessionId: "history-days", title: "Days ago", updatedAt: new Date(now - 4 * 86_400_000).toISOString() },
       { cwd: m.params.cwd, sessionId: "history-date", title: "Older date", updatedAt: new Date(now - 7 * 86_400_000).toISOString() },
-    ] } });
+    ] } }), 750);
   } else if (m.method === "session/load") {
     send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "skill:review", description: "Review changes" }] } } });
     send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: "usage_update", used: 25, size: 100 } } });
-    for (let i = 0; i < 300; i++) update("history-" + i, "History " + i + (i === 299 ? "\n\n**restored**\n" : "\n"), i % 2 === 0 ? "user_message_chunk" : "agent_message_chunk");
+    for (let i = 0; i < 300; i++) update("history-" + i, "History " + i + (i === 299 ? "\n\n**restored**\n" : "\n"), i % 2 === 0 ? "user_message_chunk" : "agent_message_chunk", m.params.sessionId);
     send({ id: m.id, result: { configOptions } });
   } else if (m.method === "session/new") {
     send({ id: m.id, result: { sessionId: "new-ui-session", configOptions } });

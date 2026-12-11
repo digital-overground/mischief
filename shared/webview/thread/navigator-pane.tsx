@@ -375,9 +375,11 @@ const WorkspaceNode = ({
           }}
         >
           <span className="workspace-label">
-            <span className="name">{workspace.name}</span>
+            <span className="name" title={workspace.name}>
+              {workspace.name}
+            </span>
             {isNonEmpty(workspace.branch) ? (
-              <span className="workspace-branch">
+              <span className="workspace-branch" title={workspace.branch}>
                 <SvgIcon className="workspace-branch-icon" kind="gitBranch" />
                 {workspace.branch}
               </span>
@@ -459,7 +461,9 @@ const WorkspaceNode = ({
                   onNavigate?.();
                 }}
               >
-                <span className="name">{thread.name}</span>
+                <span className="name" title={thread.name}>
+                  {thread.name}
+                </span>
                 <span className="meta thread-activity">
                   {compactTime(thread.updatedAt, now)}
                   <AgentIcon

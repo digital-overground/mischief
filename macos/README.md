@@ -30,6 +30,12 @@ open macos/dist/Mischief.app
 
 Oxlint and Oxfmt cover macOS TypeScript/TSX using the same Ultracite configurations as the extension; `swift-format` is separate and Oxlint does not parse Swift. Root `pnpm check` includes the macOS format, lint, and typecheck checks; packaged-app tests require macOS and a signing identity.
 
+### Reload the client during development
+
+From the repo root, run `pnpm --dir macos build:client` and launch the signed app once with `open --env "MISCHIEF_CLIENT_ASSETS=$PWD/macos/dist/client-dev" macos/dist/Mischief.app`. The directory must contain trusted local client assets: the page can send requests to the Host.
+
+After a React or CSS change, run `pnpm --dir macos build:client` again and press **⌘R** in the same app. Reload resets unsent drafts and other in-page state. It reconnects to the same Host, so active turns continue. Swift or Host changes are outside this loop.
+
 ## Phase 2 companion check
 
 Manual Xcode run against the Default VS Code profile confirmed: correct Project/Workspace/Thread grouping; opening the correct Workspace and Thread in VS Code; adding and deactivating a disposable Workspace in both clients; an accurate Dock count and one notification when a Thread newly needs attention; clicking that notification with the app window closed reopened the app and selected the Thread in VS Code; restarting with pre-existing attention restored the count without another notification. Automated build, signing, lint, typecheck, and tests also pass.

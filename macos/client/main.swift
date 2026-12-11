@@ -157,6 +157,11 @@ private struct HostMessage: Decodable {
 
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
     private let backgroundSmoke = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--smoke-") }
+    private let devClientAssets = ProcessInfo.processInfo.environment["MISCHIEF_CLIENT_ASSETS"].flatMap { path in
+        path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath() : nil
+    }
+    private var clientAssets: URL { devClientAssets ?? Bundle.main.resourceURL! }
+    private var clientPage: URL { clientAssets.appendingPathComponent("index.html") }
     private var window: NSWindow?
     private var webView: WKWebView?
     private var host: FileHandle?
@@ -176,6 +181,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         let menu = NSMenu()
         let app = NSMenuItem()
         app.submenu = NSMenu()
+        if devClientAssets != nil {
+            let reload = NSMenuItem(title: "Reload Client", action: #selector(reloadClient), keyEquivalent: "r")
+            reload.target = self
+            app.submenu?.addItem(reload)
+        }
         app.submenu?.addItem(withTitle: "Quit Mischief", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(app)
         NSApp.mainMenu = menu
@@ -260,11 +270,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             window.delegate = self
             self.window = window
             self.webView = web
-            let page = Bundle.main.resourceURL!.appendingPathComponent("index.html")
-            web.loadFileURL(page, allowingReadAccessTo: Bundle.main.resourceURL!)
+            web.loadFileURL(clientPage, allowingReadAccessTo: clientAssets)
             window.makeKeyAndOrderFront(nil)
         }
         if !backgroundSmoke { NSApp.activate(ignoringOtherApps: true) }
+    }
+
+    @objc private func reloadClient() {
+        webView?.reloadFromOrigin()
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
@@ -318,8 +331,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             openBrowserLink(url)
             decisionHandler(.cancel)
         } else {
-            let page = Bundle.main.resourceURL?.appendingPathComponent("index.html")
-            decisionHandler(action.request.url?.isFileURL == true && action.request.url?.path == page?.path ? .allow : .cancel)
+            decisionHandler(action.request.url?.isFileURL == true && action.request.url?.path == clientPage.path ? .allow : .cancel)
         }
     }
 

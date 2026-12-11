@@ -44,31 +44,9 @@ body {
   min-height: 0;
   flex-direction: column;
 }
-/* shortcut: WKWebView has no caret box for an empty Lexical paragraph; remove when WebKit paints that range. */
-.mac-thread #composer {
-  position: relative;
-}
-.mac-thread
-  #composer[data-focused="true"]:has(> p:only-child > br:only-child)::before {
-  position: absolute;
-  top: 12px;
-  left: 14px;
-  width: 2px;
-  height: 1.35em;
-  background: currentColor;
-  pointer-events: none;
-  content: "";
-  animation: composer-empty-caret 1s step-end infinite;
-}
-@keyframes composer-empty-caret {
-  50% {
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mac-thread #composer[data-focused="true"]::before {
-    animation: none;
-  }
+/* An empty editor has nothing to scroll; let WebKit paint its native caret without a scroll layer. */
+.mac-thread #composer:has(> p:only-child > br:only-child) {
+  overflow: visible;
 }
 .mac-transcript {
   min-height: 0;
@@ -115,16 +93,29 @@ body {
   background: var(--hl-hover);
 }
 #history-dialog {
+  box-sizing: border-box;
   width: min(580px, calc(100vw - 32px));
-  max-height: min(640px, 80vh);
+  height: min(560px, 80vh);
 }
 #history-dialog[open] {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
-#history-dialog .agent-options {
-  min-height: 0;
-  overflow-y: auto;
+#history-dialog-title:focus {
+  outline: none;
+}
+.history-results {
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.history-results.agent-options {
+  align-content: start;
+}
+.agent-dialog .history-results[role="status"] {
+  display: grid;
+  margin: 0;
+  place-items: center;
+  text-align: center;
 }
 #history-dialog .agent-options button {
   display: grid;

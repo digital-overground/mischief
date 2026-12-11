@@ -839,10 +839,12 @@ const App = (): React.JSX.Element => {
     };
   }, [newThreadWorkspace]);
   useEffect(() => {
-    if (historyWorkspace === null) {
+    const dialog = historyDialog.current;
+    if (historyWorkspace === null || dialog === null) {
       return;
     }
-    historyDialog.current?.showModal();
+    dialog.showModal();
+    dialog.querySelector("h2")?.focus();
   }, [historyWorkspace]);
   useEffect(() => {
     let cancelled = false;
@@ -1522,7 +1524,9 @@ const App = (): React.JSX.Element => {
           }}
           ref={historyDialog}
         >
-          <h2 id="history-dialog-title">Thread History</h2>
+          <h2 id="history-dialog-title" tabIndex={-1}>
+            Thread History
+          </h2>
           <label>
             Agent
             <select
@@ -1542,11 +1546,15 @@ const App = (): React.JSX.Element => {
             </select>
           </label>
           {historyLoading ? (
-            <p role="status">Loading previous Threads…</p>
-          ) : null}
-          {historyError !== "" ? <p role="alert">{historyError}</p> : null}
-          {!historyLoading && historyError === "" ? (
-            <div className="agent-options">
+            <p className="history-results" role="status">
+              Loading previous Threads…
+            </p>
+          ) : historyError !== "" ? (
+            <p className="history-results" role="alert">
+              {historyError}
+            </p>
+          ) : (
+            <div className="agent-options history-results">
               {availableHistory.length === 0 ? (
                 <p>No previous Threads in this Workspace.</p>
               ) : null}
@@ -1578,7 +1586,11 @@ const App = (): React.JSX.Element => {
                           setSelected(thread.id);
                           setHistoryWorkspace(null);
                           return await request("threadRename", {
-                            name: historyTitle(entry),
+                            name: historyTitle(entry)
+                              .replaceAll(/\s+/gu, " ")
+                              .slice(0, 200)
+                              .replace(/[\uD800-\uDBFF]$/u, "")
+                              .trimEnd(),
                             threadId: thread.id,
                           });
                         })
@@ -1621,7 +1633,7 @@ const App = (): React.JSX.Element => {
                 );
               })}
             </div>
-          ) : null}
+          )}
           <button
             className="action"
             onClick={() => {

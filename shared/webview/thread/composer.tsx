@@ -703,7 +703,6 @@ const ComposerInput = ({
         <RichTextPlugin
           contentEditable={
             <ContentEditable
-              data-focused={focused}
               id="composer"
               ref={box}
               className={

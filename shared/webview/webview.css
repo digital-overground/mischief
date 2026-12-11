@@ -419,7 +419,9 @@ select:disabled {
   display: flex;
   align-items: center;
 }
-.workspace-label .name {
+.workspace-label .name,
+.thread-row .name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -530,17 +532,19 @@ select:disabled {
   align-items: center;
 }
 .workspace-branch {
+  max-width: 50%;
   flex: none;
-  display: inline-flex;
-  align-items: center;
   margin-left: 10px;
+  overflow: hidden;
   color: inherit;
   opacity: 0.8;
   font-family: var(--mischief-mono-font);
   font-size: 11px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .thread-activity {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
