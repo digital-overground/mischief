@@ -11,9 +11,17 @@ import { HostThreadStore } from "./thread-store.js";
 
 export type HostThreadRecord = ThreadRecord;
 type HostThreadSession = HostThreadRecord & {
+  commands?: HostCommand[];
   configOptions?: unknown[] | null;
   operations?: HostOperations;
 };
+interface HostCommand {
+  description: string;
+  inputHint?: string;
+  name: string;
+  skill?: boolean;
+  source?: string;
+}
 
 interface PromptImage {
   data: string;
@@ -78,7 +86,9 @@ export class HostThreads {
   private readonly emit: (message: unknown) => void;
   private readonly active = new Set<string>();
   private readonly cancelled = new Set<string>();
+  private readonly creating = new Map<string, Promise<void>>();
   private readonly configOptions = new Map<string, unknown[] | null>();
+  private readonly commands = new Map<string, HostCommand[]>();
   private readonly loaded = new Set<string>();
   private readonly loading = new Map<string, Promise<void>>();
   private readonly operations = new Map<string, HostOperations>();
@@ -222,24 +232,33 @@ export class HostThreads {
     this.store.save(record);
     this.records.set(record.id, record);
     this.changed();
+    const creating = (async () => {
+      try {
+        const session = await this.acp.create(agentId, workspace);
+        record.sessionId = session.sessionId;
+        this.rememberSession(record.id, session);
+        this.loaded.add(record.id);
+        await this.update(record, "idle");
+      } catch (error) {
+        await this.update(
+          record,
+          "error",
+          error instanceof Error ? error.message : String(error)
+        );
+      }
+    })();
+    this.creating.set(record.id, creating);
     try {
-      const session = await this.acp.create(agentId, workspace);
-      record.sessionId = session.sessionId;
-      this.rememberSession(record.id, session);
-      this.loaded.add(record.id);
-      await this.update(record, "idle");
-    } catch (error) {
-      await this.update(
-        record,
-        "error",
-        error instanceof Error ? error.message : String(error)
-      );
+      await creating;
+    } finally {
+      this.creating.delete(record.id);
     }
     return this.sessionRecord(record);
   }
 
   async load(threadId: string): Promise<HostThreadSession> {
     const record = this.require(threadId);
+    await this.creating.get(threadId);
     if (record.sessionId === undefined) {
       throw new Error("Thread has no Agent session; retry its prompt instead");
     }
@@ -342,6 +361,7 @@ export class HostThreads {
     this.records.delete(threadId);
     this.loaded.delete(threadId);
     this.configOptions.delete(threadId);
+    this.commands.delete(threadId);
     this.operations.delete(threadId);
     this.queues.delete(threadId);
     this.transcripts.delete(threadId);
@@ -502,6 +522,42 @@ export class HostThreads {
     }
     const outgoing = record ? { ...event, threadId: record.id } : event;
     if (record && event.type === "acpUpdate") {
+      if (event.update.sessionUpdate === "usage_update") {
+        record.usage = { size: event.update.size, used: event.update.used };
+        this.update(record, record.status, record.error).catch(
+          (error: unknown) => {
+            this.emit({
+              message: String(error),
+              threadId: record.id,
+              type: "error",
+            });
+          }
+        );
+        return;
+      }
+      if (event.update.sessionUpdate === "available_commands_update") {
+        this.commands.set(
+          record.id,
+          event.update.availableCommands.map((command) => ({
+            description: command.description,
+            ...(typeof command.input?.hint === "string"
+              ? { inputHint: command.input.hint }
+              : {}),
+            name: command.name,
+            ...(record.agentId === "magpi-acp"
+              ? { skill: command.name.startsWith("skill:") }
+              : {}),
+            ...(record.agentId === "magpi-acp" &&
+            typeof command._meta?.["magpi-acp/command-source"] === "string"
+              ? { source: command._meta["magpi-acp/command-source"] }
+              : {}),
+          }))
+        );
+        if (!this.loading.has(record.id)) {
+          this.changed();
+        }
+        return;
+      }
       if (event.update.sessionUpdate === "config_option_update") {
         this.configOptions.set(record.id, event.update.configOptions);
         if (!this.loading.has(record.id)) {
@@ -555,6 +611,9 @@ export class HostThreads {
   private sessionRecord(record: HostThreadRecord): HostThreadSession {
     return {
       ...record,
+      ...(this.commands.has(record.id)
+        ? { commands: this.commands.get(record.id) }
+        : {}),
       ...(this.configOptions.has(record.id)
         ? { configOptions: this.configOptions.get(record.id) }
         : {}),

@@ -1,6 +1,6 @@
 /* oxlint-disable promise/prefer-await-to-then, promise/prefer-await-to-callbacks -- async work is dispatched from synchronous stdin events */
 import { once } from "node:events";
-import { chmod, lstat, mkdir, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
 import { homedir, userInfo } from "node:os";
@@ -12,9 +12,14 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 
+import {
+  sourceBranches,
+  getGitHubIssueRepository,
+} from "../../vscode-extension/src/projects/git.js";
 import { HostAcpManager } from "./acp-manager.js";
 import { userShellEnvironment } from "./acp.js";
 import { HostAgentInstaller } from "./agent-installer.js";
+import { workspaceContextItems } from "./context.js";
 import {
   activateWorkspace,
   deactivateWorkspace,
@@ -23,7 +28,38 @@ import {
 } from "./library.js";
 import { writeClient } from "./output.js";
 import { acquireHostOwnership, acquireProfileOwnership } from "./ownership.js";
+import {
+  activeProject,
+  projectCreate,
+  projectIssues,
+  projectPreview,
+  saveProject,
+  workspaceStatuses,
+} from "./projects.js";
 import { HostThreads } from "./threads.js";
+
+interface ProjectChoice {
+  command: string;
+  selected: string[];
+  hashes: Record<string, string>;
+}
+const isProjectChoice = (value: unknown): value is ProjectChoice =>
+  typeof value === "object" &&
+  value !== null &&
+  "command" in value &&
+  typeof value.command === "string" &&
+  value.command.length <= 32_768 &&
+  "selected" in value &&
+  Array.isArray(value.selected) &&
+  value.selected.length <= 1000 &&
+  value.selected.every((entry: unknown) => typeof entry === "string") &&
+  "hashes" in value &&
+  typeof value.hashes === "object" &&
+  value.hashes !== null &&
+  !Array.isArray(value.hashes) &&
+  Object.values(value.hashes).every(
+    (hash) => typeof hash === "string" && /^[0-9a-f]{64}$|^missing$/u.test(hash)
+  );
 
 const MAX_CLIENT_INPUT = 8 * 1024 * 1024;
 const clients = new Set<Socket>();
@@ -238,7 +274,106 @@ const command = (
   };
   const agentId = "agentId" in message ? message.agentId : undefined;
   const cwd = "cwd" in message ? message.cwd : undefined;
+  const project = "project" in message ? message.project : undefined;
+  const projectRoot = async (): Promise<string> => {
+    if (typeof project !== "string") {
+      throw new TypeError("Invalid Project request");
+    }
+    return await activeProject(project, process.env.MISCHIEF_PROFILE_DB);
+  };
+  const projectChoice = (): ProjectChoice => {
+    const choice = "choice" in message ? message.choice : undefined;
+    if (!isProjectChoice(choice)) {
+      throw new TypeError("Invalid Project setup selection");
+    }
+    return choice;
+  };
   switch (message.action) {
+    case "workspaceContext": {
+      respond(async () => {
+        if (typeof candidate !== "string" || candidate.length > 4096) {
+          throw new TypeError("Invalid Workspace path");
+        }
+        const library = await snapshot(process.env.MISCHIEF_PROFILE_DB);
+        if (
+          !library.workspaces.some(
+            (workspace) => workspace.path === candidate
+          ) ||
+          (await realpath(candidate)) !== candidate
+        ) {
+          throw new TypeError("Workspace is not active in Mischief");
+        }
+        return await workspaceContextItems(candidate);
+      });
+      break;
+    }
+    case "workspaceStatus": {
+      respond(
+        async () => await workspaceStatuses(process.env.MISCHIEF_PROFILE_DB)
+      );
+      break;
+    }
+    case "projectPreview": {
+      respond(async () => await projectPreview(await projectRoot()));
+      break;
+    }
+    case "projectSave": {
+      respond(async () => {
+        const root = await projectRoot();
+        await saveProject(root, projectChoice());
+        return {};
+      });
+      break;
+    }
+    case "projectBranches": {
+      respond(async () => await sourceBranches(await projectRoot()));
+      break;
+    }
+    case "projectIssueRepository": {
+      respond(async () => await getGitHubIssueRepository(await projectRoot()));
+      break;
+    }
+    case "projectIssues": {
+      respond(async () => {
+        const provider = "provider" in message ? message.provider : undefined;
+        const repository =
+          "repository" in message ? message.repository : undefined;
+        if (
+          (provider !== "github" && provider !== "linear") ||
+          (repository !== undefined &&
+            (typeof repository !== "string" || repository.length > 256))
+        ) {
+          throw new TypeError("Invalid Project issues request");
+        }
+        return await projectIssues(await projectRoot(), provider, repository);
+      });
+      break;
+    }
+    case "projectCreate": {
+      respond(async () => {
+        const root = await projectRoot();
+        const name = "name" in message ? message.name : undefined;
+        const source = "sourceRef" in message ? message.sourceRef : undefined;
+        if (
+          typeof name !== "string" ||
+          name.length > 128 ||
+          (source !== undefined &&
+            (typeof source !== "string" || source.length > 256))
+        ) {
+          throw new TypeError("Invalid Workspace creation request");
+        }
+        const result = await projectCreate(
+          root,
+          name,
+          source,
+          projectChoice(),
+          process.env.MISCHIEF_PROFILE_DB
+        );
+        await refresh();
+        return result;
+      });
+      break;
+    }
     case "agentStatus": {
       respond(async () => {
         if (!installer) {
@@ -641,7 +776,7 @@ const startDaemon = async (): Promise<void> => {
           clients.add(client);
           writeClient(
             client,
-            `${JSON.stringify({ type: "hello", version: 1 })}\n`
+            `${JSON.stringify({ features: ["projects", "workspaceContext"], type: "hello", version: 1 })}\n`
           );
           writeClient(
             client,

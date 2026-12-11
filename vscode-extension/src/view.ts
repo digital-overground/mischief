@@ -21,6 +21,7 @@ import { createHighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import * as vscode from "vscode";
 
+import { historyTime } from "../../shared/webview/thread/history-time";
 import { requestAgentInstall } from "./agents/install";
 import type { AgentService, AgentStatus } from "./agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "./agents/update";
@@ -289,23 +290,6 @@ interface BranchSummaryQuickPickItem extends vscode.QuickPickItem {
   custom?: true;
   summarize: boolean;
 }
-
-const historyTime = (value: string, now = Date.now()): string => {
-  const elapsed = Math.max(0, now - Date.parse(value));
-  const minutes = Math.floor(elapsed / 60_000);
-  if (minutes < 1) {
-    return "now";
-  }
-  if (minutes < 60) {
-    return `${minutes}min`;
-  }
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) {
-    return `${hours}h`;
-  }
-  const days = Math.floor(hours / 24);
-  return days <= 5 ? `${days}d` : new Date(value).toLocaleDateString();
-};
 
 const loadWithQuickPick = async <Value>(
   title: string,

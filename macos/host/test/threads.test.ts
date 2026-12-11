@@ -474,6 +474,39 @@ describe("Host Threads", () => {
     ).rejects.toThrow("already exists");
   });
 
+  test("loading a newly published Thread waits for its Agent session", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-host-creating-"));
+    roots.push(root);
+    const session = deferred<ReturnType<typeof acpSession>>();
+    const threads = await HostThreads.open(
+      root,
+      {
+        cancel: async () => {
+          await Promise.resolve();
+        },
+        create: async () => await session.promise,
+        load: async () =>
+          await Promise.reject(new Error("Do not load an owned session twice")),
+        prompt: async () => await Promise.resolve("completed" as const),
+        setConfig: async () => {
+          await Promise.resolve();
+        },
+      },
+      () => {}
+    );
+    const creating = threads.create("magpi-acp", "/workspace");
+    const [published] = threads.snapshot();
+    expect(published).toMatchObject({ status: "running" });
+    expect(published?.sessionId).toBeUndefined();
+    const loading = threads.load(published.id);
+    session.resolve(acpSession("session-new"));
+    await expect(loading).resolves.toMatchObject({
+      sessionId: "session-new",
+      status: "idle",
+    });
+    await creating;
+  });
+
   test("keeps a Thread durable when its first ACP session fails", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "mischief-host-threads-"));
     roots.push(root);

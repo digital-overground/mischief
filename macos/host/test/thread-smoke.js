@@ -41,7 +41,7 @@ await waitFor(
   ?.click();
 await waitFor(
   () =>
-    document.querySelector(".mac-composer textarea") !== null &&
+    document.querySelector('#composer[contenteditable="true"]') !== null &&
     document.querySelector("#transcript")?.textContent?.includes("History 299"),
   "Thread did not load"
 );
@@ -51,22 +51,462 @@ check(
   ),
   "Restored Markdown was not rendered"
 );
-const composer = document.querySelector(".mac-composer textarea");
-const send = [...document.querySelectorAll("button")].find(
-  (button) =>
-    button.closest(".mac-composer") !== null &&
-    button.textContent?.includes("Send")
+check(
+  document.querySelector(".composer-placeholder") !== null &&
+    document.activeElement !== document.querySelector("#composer"),
+  "Composer hint absent before the first click"
 );
-if (!(composer instanceof HTMLTextAreaElement) || send === undefined) {
-  throw new Error("Composer missing");
+const messageBody = document.querySelector("#transcript .body.markdown");
+if (!(messageBody instanceof HTMLElement)) {
+  throw new Error("Markdown message body missing");
 }
-/** @param {string} text Prompt to enter through React's input event. */
+const openedLinks = [];
+window.externalLinksForSmoke = (url) => openedLinks.push(url);
+const webLink = document.createElement("a");
+webLink.href = "https://example.com/mischief-link-smoke";
+webLink.target = "_blank";
+webLink.textContent = "Open in browser";
+messageBody.append(webLink);
+webLink.click();
+await waitFor(
+  () => openedLinks.length === 1,
+  "New-tab transcript link did not open the browser"
+);
+check(
+  location.protocol === "file:",
+  "Browser link replaced the Mischief window"
+);
+webLink.removeAttribute("target");
+webLink.click();
+await waitFor(
+  () => openedLinks.length === 2 && location.protocol === "file:",
+  "Transcript link did not open the browser without replacing Mischief"
+);
+const turnSummary = document.querySelector("#transcript .turn-summary");
+if (!(turnSummary instanceof HTMLButtonElement)) {
+  throw new Error("Turn summary control missing");
+}
+turnSummary.click();
+await waitFor(
+  () => turnSummary.getAttribute("aria-expanded") === "true",
+  "Turn did not expand"
+);
+turnSummary.click();
+await waitFor(
+  () => turnSummary.getAttribute("aria-expanded") === "false",
+  "Turn did not collapse"
+);
+const renameThread = document.querySelector("#thread-header #rename-thread");
+if (!(renameThread instanceof HTMLButtonElement)) {
+  throw new Error("Rename Thread control missing");
+}
+renameThread.click();
+await waitFor(
+  () =>
+    document.querySelector("#thread-title")?.textContent ===
+    "Renamed UI smoke Thread",
+  "Native Rename Thread dialog did not rename the Thread"
+);
+check(
+  document.querySelector("#navigator-list .workspace-row") !== null &&
+    document.querySelector(".new-thread-agent") === null &&
+    document.querySelector('.workspace-row [title="Open in VS Code"]') === null,
+  "Workspace controls differ from the extension"
+);
+await waitFor(
+  () =>
+    document
+      .querySelector(".workspace-row .workspace-branch")
+      ?.textContent?.includes("main") === true,
+  "Workspace Git branch was not shown in the shared navigator"
+);
+const footer = document.querySelector(".mac-thread .footer-row");
+const configControls = footer?.querySelector("#configs");
+const sendControl = footer?.querySelector("#send");
+check(
+  footer instanceof HTMLElement &&
+    configControls instanceof HTMLElement &&
+    sendControl instanceof HTMLButtonElement &&
+    sendControl.getBoundingClientRect().right >=
+      footer.getBoundingClientRect().right - 12 &&
+    configControls.getBoundingClientRect().right <=
+      sendControl.getBoundingClientRect().left,
+  "Composer controls are not right-aligned like the extension"
+);
+const newThreadButton = document.querySelector(
+  '#navigator-list .workspace-row [aria-label="New Thread"]'
+);
+if (!(newThreadButton instanceof HTMLButtonElement)) {
+  throw new Error("New Thread control missing");
+}
+newThreadButton.click();
+await waitFor(
+  () =>
+    document.querySelector(
+      ".agent-dialog[open] .agent-options button:not(:disabled)"
+    ) !== null,
+  "Agent chooser did not open"
+);
+check(
+  document.querySelectorAll(".agent-dialog[open] .agent-options button")
+    .length === 3,
+  "Agent chooser did not offer all three Agents"
+);
+const agentPicker = document.querySelector(".agent-dialog[open]");
+check(
+  agentPicker instanceof HTMLDialogElement &&
+    agentPicker.getBoundingClientRect().left >= 0 &&
+    agentPicker.getBoundingClientRect().right <= innerWidth,
+  "Agent chooser is outside the window"
+);
+const missingAgent = [
+  ...document.querySelectorAll(".agent-dialog[open] .agent-options button"),
+].find((button) => button.textContent?.includes("Codex"));
+if (!(missingAgent instanceof HTMLButtonElement)) {
+  throw new Error("Codex Agent chooser action missing");
+}
+missingAgent.click();
+await waitFor(
+  () =>
+    document
+      .querySelector(".agent-dialog[open]")
+      ?.textContent?.includes("Install Agent") === true,
+  "Fresh-install Agent confirmation missing"
+);
+const backAgent = [
+  ...document.querySelectorAll(".agent-dialog[open] button"),
+].find((button) => button.textContent === "Back");
+if (!(backAgent instanceof HTMLButtonElement)) {
+  throw new Error("Agent install Back action missing");
+}
+backAgent.click();
+await waitFor(
+  () => document.querySelector(".agent-dialog[open] .agent-options") !== null,
+  "Agent chooser did not return after declining install"
+);
+const cancelAgent = document.querySelector(".agent-dialog[open] .action");
+if (!(cancelAgent instanceof HTMLButtonElement)) {
+  throw new Error("Cancel Agent control missing");
+}
+cancelAgent.click();
+await waitFor(
+  () => document.querySelector(".agent-dialog") === null,
+  "Agent chooser did not dismiss"
+);
+const toolbarRefresh = [...document.querySelectorAll(".toolbar button")].find(
+  (button) => button.textContent?.includes("Refresh")
+);
+if (!(toolbarRefresh instanceof HTMLButtonElement)) {
+  throw new Error("Toolbar Refresh action missing");
+}
+toolbarRefresh.click();
+const toolbarAdd = [...document.querySelectorAll(".toolbar button")].find(
+  (button) => button.textContent?.includes("Add Workspace")
+);
+if (!(toolbarAdd instanceof HTMLButtonElement)) {
+  throw new Error("Toolbar Add Workspace action missing");
+}
+// shortcut: NSOpenPanel cannot display in a background smoke app; check its native picker in a foreground manual pass.
+const workspaceMenu = document.querySelector("#workspace-header-trigger");
+if (!(workspaceMenu instanceof HTMLButtonElement)) {
+  throw new Error("Workspace menu trigger missing");
+}
+const triggerRect = workspaceMenu.getBoundingClientRect();
+workspaceMenu.dispatchEvent(
+  new MouseEvent("click", {
+    bubbles: true,
+    clientX: triggerRect.right - 12,
+    clientY: triggerRect.top + triggerRect.height / 2,
+  })
+);
+await waitFor(
+  () => document.querySelector("#navigator-flyout-list") !== null,
+  "Workspace flyout did not open"
+);
+const flyout = document.querySelector(".projects-menu");
+const navigator = document.querySelector(".thread-split-navigator");
+const addWorkspace = flyout?.querySelector(".projects-menu-actions button");
+check(
+  flyout instanceof HTMLElement &&
+    navigator instanceof HTMLElement &&
+    addWorkspace instanceof HTMLButtonElement &&
+    flyout.getBoundingClientRect().right <=
+      navigator.getBoundingClientRect().right &&
+    flyout.contains(
+      document.elementFromPoint(
+        addWorkspace.getBoundingClientRect().left + 12,
+        addWorkspace.getBoundingClientRect().top + 12
+      )
+    ),
+  "Workspace menu is clipped when its three-dot button is clicked"
+);
+const refresh = [
+  ...document.querySelectorAll(".projects-menu-actions button"),
+].find((button) => button.textContent?.includes("Refresh"));
+if (!(refresh instanceof HTMLButtonElement)) {
+  throw new Error("Workspace Refresh action missing");
+}
+refresh.click();
+await waitFor(
+  () => document.querySelector("#navigator-flyout-list") === null,
+  "Workspace Refresh did not dismiss the menu"
+);
+workspaceMenu.click();
+await waitFor(
+  () => document.querySelector("#navigator-flyout-list") !== null,
+  "Workspace flyout did not reopen"
+);
+document.dispatchEvent(
+  new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })
+);
+await waitFor(
+  () => document.querySelector("#navigator-flyout-list") === null,
+  "Workspace flyout did not dismiss"
+);
+const workspaceRow = document.querySelector("#navigator-list .workspace-row");
+if (!(workspaceRow instanceof HTMLElement)) {
+  throw new Error("Workspace row missing");
+}
+const rowBounds = workspaceRow.getBoundingClientRect();
+workspaceRow.dispatchEvent(
+  new MouseEvent("contextmenu", {
+    bubbles: true,
+    clientX: rowBounds.right - 12,
+    clientY: rowBounds.top + rowBounds.height / 2,
+  })
+);
+await waitFor(
+  () => document.querySelector('.workspace-menu[role="menu"]') !== null,
+  "Workspace actions menu did not open"
+);
+const rowMenu = document.querySelector('.workspace-menu[role="menu"]');
+const rowMenuAction = rowMenu?.querySelector('button[role="menuitem"]');
+check(
+  rowMenu instanceof HTMLElement &&
+    navigator instanceof HTMLElement &&
+    rowMenuAction instanceof HTMLButtonElement &&
+    rowMenu.getBoundingClientRect().right <=
+      navigator.getBoundingClientRect().right &&
+    [...rowMenu.querySelectorAll('button[role="menuitem"]')].every((button) => {
+      const bounds = button.getBoundingClientRect();
+      return (
+        bounds.bottom <= innerHeight &&
+        bounds.top >= 0 &&
+        rowMenu.contains(
+          document.elementFromPoint(bounds.left + 12, bounds.top + 12)
+        )
+      );
+    }),
+  "Workspace actions are clipped or missing"
+);
+document.dispatchEvent(
+  new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })
+);
+await waitFor(
+  () => document.querySelector('.workspace-menu[role="menu"]') === null,
+  "Workspace actions menu did not dismiss"
+);
+const disclosure = document.querySelector("#navigator-list .workspace-toggle");
+if (!(disclosure instanceof HTMLButtonElement)) {
+  throw new Error("Workspace disclosure missing");
+}
+disclosure.click();
+await waitFor(
+  () => document.querySelector("#navigator-list .thread-row") === null,
+  "Workspace did not collapse"
+);
+disclosure.click();
+await waitFor(
+  () => document.querySelector("#navigator-list .thread-row") !== null,
+  "Workspace did not expand"
+);
+const userBody = document.querySelector(
+  ".mac-thread .entry.user .entry-content"
+);
+const turn = userBody?.closest(".conversation-turn");
+check(
+  userBody instanceof HTMLElement &&
+    turn instanceof HTMLElement &&
+    userBody.getBoundingClientRect().width >=
+      turn.getBoundingClientRect().width - 2,
+  "User Thread entries do not fill the transcript width"
+);
+const divider = document.querySelector(
+  '.thread-split-divider[role="separator"]'
+);
+if (!(divider instanceof HTMLElement)) {
+  throw new Error("Resizable navigator divider missing");
+}
+const initialWidth = Number(divider.getAttribute("aria-valuenow"));
+divider.dispatchEvent(
+  new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })
+);
+await waitFor(
+  () => Number(divider.getAttribute("aria-valuenow")) > initialWidth,
+  "Navigator divider did not resize with the keyboard"
+);
+const split = document.querySelector(".thread-split");
+if (!(split instanceof HTMLDivElement)) {
+  throw new Error("Shared split view missing");
+}
+// Synthetic pointer events do not acquire native capture; the real gesture uses it.
+let captured = false;
+divider.setPointerCapture = () => {
+  captured = true;
+};
+divider.releasePointerCapture = () => {
+  captured = false;
+};
+divider.dispatchEvent(
+  new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 })
+);
+await waitFor(
+  () => captured && split.classList.contains("dragging"),
+  "Drag did not start"
+);
+const draggedWidth = Number(divider.getAttribute("aria-valuenow"));
+divider.dispatchEvent(
+  new PointerEvent("pointermove", {
+    bubbles: true,
+    clientX: split.getBoundingClientRect().left + draggedWidth + 48,
+    pointerId: 1,
+  })
+);
+await waitFor(
+  () => Number(divider.getAttribute("aria-valuenow")) > draggedWidth,
+  "Dragging did not resize the navigator"
+);
+divider.dispatchEvent(
+  new PointerEvent("pointerup", { bubbles: true, pointerId: 1 })
+);
+await waitFor(
+  () => !captured && !split.classList.contains("dragging"),
+  "Drag did not finish"
+);
+const toolbar = document.querySelector(".toolbar");
+if (!(toolbar instanceof HTMLElement)) {
+  throw new Error("Toolbar missing");
+}
+check(
+  toolbar.getBoundingClientRect().top === 0 &&
+    getComputedStyle(toolbar).paddingLeft === "88px",
+  "Toolbar does not share the titlebar row beside the window controls"
+);
+check(
+  document.querySelector('footer input[type="file"]') === null,
+  "Unapproved Image attachment control remains"
+);
+const composer = document.querySelector("#composer");
+const send = document.querySelector("#send");
+if (
+  !(composer instanceof HTMLDivElement) ||
+  !(send instanceof HTMLButtonElement)
+) {
+  throw new Error("Shared composer missing");
+}
+await waitFor(
+  () => document.querySelector("#skill-picker-button:not(:disabled)") !== null,
+  "Host Agent skills did not reach the shared footer"
+);
+const skills = document.querySelector("#skill-picker-button");
+if (!(skills instanceof HTMLButtonElement)) {
+  throw new Error("Skills control missing");
+}
+skills.click();
+await waitFor(
+  () =>
+    document
+      .querySelector("#skill-picker-popup")
+      ?.textContent?.includes("review") === true,
+  "Skill picker did not show Host commands"
+);
+skills.click();
+await waitFor(
+  () =>
+    document.querySelector("#history-control button:not(:disabled)") !== null,
+  "Message history footer control did not receive transcript data"
+);
+const messageHistory = document.querySelector("#history-control button");
+if (!(messageHistory instanceof HTMLButtonElement)) {
+  throw new Error("Message history control missing");
+}
+messageHistory.click();
+await waitFor(
+  () =>
+    document
+      .querySelector("#history-list")
+      ?.textContent?.includes("History 299") === true,
+  "Message history popup did not show the shared transcript"
+);
+messageHistory.click();
+await waitFor(
+  () =>
+    document.querySelector('#usage[aria-label="Context usage 25%"]') !== null,
+  "Context usage did not reach the shared footer"
+);
+const usage = document.querySelector("#usage");
+if (!(usage instanceof HTMLButtonElement)) {
+  throw new Error("Usage control missing");
+}
+usage.click();
+check(
+  document.querySelector("#usage-menu")?.textContent?.includes("25%") === true,
+  "Context usage details did not open"
+);
+usage.click();
+const composerPlaceholder = document.querySelector(".composer-placeholder");
+if (!(composerPlaceholder instanceof HTMLElement)) {
+  throw new Error("Composer hint missing");
+}
+check(
+  getComputedStyle(composerPlaceholder).display !== "none",
+  "Empty composer hint missing before focus"
+);
+composer.focus();
+await waitFor(
+  () => getComputedStyle(composerPlaceholder).visibility === "hidden",
+  "Composer hint did not clear on focus"
+);
+const caret = window.getSelection();
+check(
+  document.querySelector(".composer-placeholder") === composerPlaceholder &&
+    caret?.isCollapsed === true &&
+    composer.contains(caret.anchorNode),
+  "Focusing the empty composer removed the hint node or editing selection"
+);
+check(
+  getComputedStyle(composer, "::before").width === "2px",
+  "Empty focused composer has no visible caret fallback"
+);
+// oxlint-disable-next-line typescript/no-deprecated -- drive the packaged WebKit editor's real typing path.
+document.execCommand("insertText", false, "x");
+await waitFor(
+  () => getComputedStyle(composer, "::before").width !== "2px",
+  "Empty caret fallback remained after typing"
+);
+// oxlint-disable-next-line typescript/no-deprecated -- model Backspace in the packaged WKWebView.
+document.execCommand("delete");
+await waitFor(
+  () => getComputedStyle(composer, "::before").width === "2px",
+  "Empty caret fallback did not return after Backspace"
+);
+composer.blur();
+await waitFor(() => {
+  const hint = document.querySelector(".composer-placeholder");
+  return (
+    hint instanceof HTMLElement &&
+    getComputedStyle(hint).visibility === "visible"
+  );
+}, "Composer hint did not return on blur");
+/** @param {string} text Prompt to enter through the shared Lexical editor. */
 const type = (text) => {
-  Object.getOwnPropertyDescriptor(
-    HTMLTextAreaElement.prototype,
-    "value"
-  )?.set?.call(composer, text);
-  composer.dispatchEvent(new Event("input", { bubbles: true }));
+  composer.focus();
+  // oxlint-disable-next-line typescript/no-deprecated -- WebKit's editing command drives the real contenteditable in this packaged smoke test.
+  document.execCommand("selectAll");
+  // oxlint-disable-next-line typescript/no-deprecated -- WebKit's editing command drives the real contenteditable in this packaged smoke test.
+  if (!document.execCommand("insertText", false, text)) {
+    throw new Error("Could not type into the shared composer");
+  }
 };
 /** @param {Element} element Control that must fit inside the window. */
 const visible = (element) => {
@@ -101,6 +541,22 @@ await waitFor(
     ),
   "Model menu missing"
 );
+const modelMenu = document.querySelector('.config-menu[role="listbox"]');
+const deepOption = [...document.querySelectorAll('button[role="option"]')].find(
+  (option) => option.textContent?.includes("Deep")
+);
+check(
+  modelMenu instanceof HTMLElement &&
+    deepOption instanceof HTMLButtonElement &&
+    visible(modelMenu) &&
+    modelMenu.contains(
+      document.elementFromPoint(
+        deepOption.getBoundingClientRect().left + 8,
+        deepOption.getBoundingClientRect().top + 8
+      )
+    ),
+  "Model menu is offscreen or covered"
+);
 [...document.querySelectorAll("button")]
   .find(
     (option) =>
@@ -122,6 +578,80 @@ await waitFor(
       ?.textContent?.includes("High"),
   "Thinking change from the other client was not displayed"
 );
+const thinking = document.querySelector('button[aria-label="Thinking"]');
+if (!(thinking instanceof HTMLButtonElement)) {
+  throw new Error("Thinking control missing");
+}
+thinking.click();
+await waitFor(
+  () => document.querySelector('.config-menu[aria-label="Thinking"]') !== null,
+  "Thinking menu did not open"
+);
+const thinkingMenu = document.querySelector(
+  '.config-menu[aria-label="Thinking"]'
+);
+if (!(thinkingMenu instanceof HTMLElement)) {
+  throw new Error("Thinking menu is missing");
+}
+const firstThinkingOption = thinkingMenu.querySelector('[role="option"]');
+check(
+  visible(thinkingMenu) &&
+    firstThinkingOption instanceof HTMLElement &&
+    thinkingMenu.contains(
+      document.elementFromPoint(
+        firstThinkingOption.getBoundingClientRect().left + 8,
+        firstThinkingOption.getBoundingClientRect().top + 8
+      )
+    ),
+  "Thinking menu is offscreen or covered"
+);
+const lowThinking = [...thinkingMenu.querySelectorAll('[role="option"]')].find(
+  (option) => option.textContent?.includes("Low")
+);
+if (!(lowThinking instanceof HTMLButtonElement)) {
+  throw new Error("Low Thinking action missing");
+}
+lowThinking.click();
+await waitFor(
+  () =>
+    document
+      .querySelector('button[aria-label="Thinking"]')
+      ?.textContent?.includes("Low"),
+  "Thinking choice was not applied"
+);
+const lowTrigger = document.querySelector('button[aria-label="Thinking"]');
+if (!(lowTrigger instanceof HTMLButtonElement)) {
+  throw new Error("Thinking control disappeared");
+}
+lowTrigger.click();
+await waitFor(
+  () => document.querySelector('.config-menu[aria-label="Thinking"]') !== null,
+  "Thinking menu did not reopen"
+);
+const highThinking = [
+  ...document.querySelectorAll(
+    '.config-menu[aria-label="Thinking"] [role="option"]'
+  ),
+].find((option) => option.textContent?.includes("High"));
+if (!(highThinking instanceof HTMLButtonElement)) {
+  throw new Error("High Thinking action missing");
+}
+highThinking.click();
+await waitFor(
+  () =>
+    document
+      .querySelector('button[aria-label="Thinking"]')
+      ?.textContent?.includes("High"),
+  "Thinking choice did not restore"
+);
+type("@pack");
+await waitFor(
+  () =>
+    [...document.querySelectorAll('#context-suggestions [role="option"]')].some(
+      (option) => option.textContent?.includes("@package.json")
+    ),
+  "Workspace file suggestions did not reach the shared composer"
+);
 type("Send smoke");
 await delay(50);
 send.click();
@@ -132,7 +662,10 @@ await waitFor(
       ?.textContent?.includes("Reply to Send smoke"),
   "Send did not display the Agent reply"
 );
-check(composer.value === "", "Accepted prompt was not cleared");
+await waitFor(
+  () => composer.textContent?.trim() === "",
+  "Accepted prompt was not cleared"
+);
 type("Enter smoke");
 await delay(50);
 composer.dispatchEvent(
@@ -146,7 +679,8 @@ composer.dispatchEvent(
   new KeyboardEvent("keydown", { bubbles: true, key: "Enter", shiftKey: true })
 );
 check(
-  composer.value === "Enter smoke" && !composer.disabled,
+  composer.textContent?.includes("Enter smoke") &&
+    composer.contentEditable === "true",
   "IME or Shift+Enter submitted the prompt"
 );
 composer.dispatchEvent(
@@ -187,8 +721,8 @@ check(
   "Unsafe Markdown rendered as active content"
 );
 await waitFor(
-  () => composer.placeholder === "Type your answer…",
-  "Elicitation did not reach the composer"
+  () => document.querySelector("#interaction-form") !== null,
+  "Elicitation did not reach the shared composer"
 );
 type("Do the footer first");
 await delay(50);
@@ -201,7 +735,15 @@ await waitFor(
   "Agent did not receive the elicitation answer"
 );
 await waitFor(
-  () => composer.placeholder !== "Type your answer…",
+  () =>
+    document.querySelector(
+      '#processing[role="status"][aria-label="Agent is working"]:not([hidden])'
+    ) !== null &&
+    document.querySelector(".thread-row .thread-status.active") !== null,
+  "Running Thread has no working indicator"
+);
+await waitFor(
+  () => document.querySelector("#interaction-form") === null,
   "Answered elicitation still occupies the composer"
 );
 check(
@@ -224,6 +766,16 @@ check(
     .querySelector("#transcript")
     ?.textContent?.includes("History 0\n") !== true,
   "History was not initially windowed"
+);
+const loadOlder = document.querySelector("#chat-content > button");
+if (!(loadOlder instanceof HTMLButtonElement)) {
+  throw new Error("Load older messages control missing");
+}
+loadOlder.click();
+await waitFor(
+  () =>
+    document.querySelector("#transcript")?.textContent?.includes("History 150"),
+  "Load older messages did not fetch a transcript page"
 );
 for (let page = 0; page < 4; page += 1) {
   transcriptScroll.scrollTop = 0;
@@ -252,37 +804,262 @@ check(
   ).length === 1,
   "Reply was duplicated"
 );
-const upload = document.querySelector('.mac-composer input[type="file"]');
-if (!(upload instanceof HTMLInputElement)) {
-  throw new Error("Image input missing");
+await waitFor(
+  () =>
+    document.querySelector("#thread-header #close-thread:not(:disabled)") !==
+    null,
+  "Finished Thread cannot be closed"
+);
+check(
+  document.querySelector('.thread-row [aria-label="Close Thread"]') !== null,
+  "Thread row has no Close action"
+);
+const closeButton = document.querySelector(
+  '.thread-row [aria-label="Close Thread"]'
+);
+if (!(closeButton instanceof HTMLButtonElement)) {
+  throw new Error("Close Thread button missing");
 }
-const transfer = new DataTransfer();
-transfer.items.add(new File([], "empty.png", { type: "image/png" }));
-upload.files = transfer.files;
-upload.dispatchEvent(new Event("change", { bubbles: true }));
+closeButton.click();
+await waitFor(
+  () =>
+    document.querySelector(".mac-thread") === null &&
+    !document.body.textContent?.includes("UI smoke Thread"),
+  "Close Thread did not unregister the Thread"
+);
+newThreadButton.click();
+await waitFor(
+  () =>
+    document.querySelector(
+      ".agent-dialog[open] .agent-options button:not(:disabled)"
+    ) !== null,
+  "New Thread Agent chooser did not reopen"
+);
+const magpi = [
+  ...document.querySelectorAll(".agent-dialog[open] .agent-options button"),
+].find((button) => button.textContent?.includes("MagPi"));
+if (!(magpi instanceof HTMLButtonElement)) {
+  throw new Error("MagPi Agent action missing");
+}
+magpi.click();
+await waitFor(
+  () => document.querySelector(".mac-thread #close-thread") !== null,
+  "New Thread Agent selection did not create a Thread"
+);
+const headerClose = document.querySelector(".mac-thread #close-thread");
+if (!(headerClose instanceof HTMLButtonElement)) {
+  throw new Error("Thread header Close action missing");
+}
+headerClose.click();
+await waitFor(
+  () => document.querySelector(".mac-thread") === null,
+  "Thread header Close action did not close the new Thread"
+);
+const rowActions = document.querySelector(
+  '#navigator-list .workspace-row [aria-label="Workspace actions"]'
+);
+if (!(rowActions instanceof HTMLButtonElement)) {
+  throw new Error("Workspace actions button missing");
+}
+rowActions.click();
+await waitFor(
+  () => document.querySelector('.workspace-menu[role="menu"]') !== null,
+  "Workspace actions button did not open its menu"
+);
+const projectLabels = [
+  "Start work on issue",
+  "Add Workspace",
+  "Project Settings",
+];
+for (const label of projectLabels) {
+  check(
+    [...document.querySelectorAll('.workspace-menu[role="menu"] button')].some(
+      (button) => button.textContent?.includes(label)
+    ),
+    `${label} action missing`
+  );
+}
+const settingsAction = [
+  ...document.querySelectorAll('.workspace-menu[role="menu"] button'),
+].find((button) => button.textContent?.includes("Project Settings"));
+if (!(settingsAction instanceof HTMLButtonElement)) {
+  throw new Error("Project Settings missing");
+}
+settingsAction.click();
+await waitFor(
+  () => document.querySelector("#project-setup-dialog[open]") !== null,
+  "Project Settings did not load from Host"
+);
+const settingsSave = document.querySelector(
+  "#project-setup-dialog .project-setup-actions .primary"
+);
+if (!(settingsSave instanceof HTMLButtonElement)) {
+  throw new Error("Project Settings save missing");
+}
+settingsSave.click();
+await waitFor(
+  () => document.querySelector("#project-setup-dialog[open]") === null,
+  "Project Settings did not close after save"
+);
+rowActions.click();
+await waitFor(
+  () => document.querySelector('.workspace-menu[role="menu"]') !== null,
+  "Workspace actions did not reopen after Project Settings"
+);
+const newWorkspaceAction = [
+  ...document.querySelectorAll('.workspace-menu[role="menu"] button'),
+].find((button) => button.textContent?.includes("Add Workspace"));
+if (!(newWorkspaceAction instanceof HTMLButtonElement)) {
+  throw new Error("Linked Workspace action missing");
+}
+newWorkspaceAction.click();
+await waitFor(
+  () => document.querySelector(".project-flow[open] input") !== null,
+  "Linked Workspace name picker missing"
+);
+const workspaceName = document.querySelector(".project-flow[open] input");
+if (!(workspaceName instanceof HTMLInputElement)) {
+  throw new Error("Workspace name field missing");
+}
+Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(
+  workspaceName,
+  "smoke-branch"
+);
+workspaceName.dispatchEvent(new Event("input", { bubbles: true }));
+const reviewWorkspace = document.querySelector(
+  '.project-flow[open] button[type="submit"]'
+);
+if (!(reviewWorkspace instanceof HTMLButtonElement)) {
+  throw new Error("Review Workspace action missing");
+}
+reviewWorkspace.click();
+await waitFor(
+  () => document.querySelector("#new-workspace-dialog[open]") !== null,
+  "Linked Workspace review did not open"
+);
+check(
+  document
+    .querySelector("#new-workspace-dialog")
+    ?.textContent?.includes("smoke-branch"),
+  "Linked Workspace preview omitted branch"
+);
+const cancelWorkspace = document.querySelector(
+  "#new-workspace-dialog .project-setup-actions button"
+);
+if (!(cancelWorkspace instanceof HTMLButtonElement)) {
+  throw new Error("Cancel Workspace action missing");
+}
+cancelWorkspace.click();
+await waitFor(
+  () => document.querySelector(".project-flow[open]") === null,
+  "Cancel Workspace did not dismiss chooser"
+);
+rowActions.click();
+await waitFor(
+  () => document.querySelector('.workspace-menu[role="menu"]') !== null,
+  "Workspace actions did not reopen for issues"
+);
+const issueAction = [
+  ...document.querySelectorAll('.workspace-menu[role="menu"] button'),
+].find((button) => button.textContent?.includes("Start work on issue"));
+if (!(issueAction instanceof HTMLButtonElement)) {
+  throw new Error("Start work on issue missing");
+}
+issueAction.click();
 await waitFor(
   () =>
     document
-      .querySelector(".composer-images")
-      ?.textContent?.includes("1 image"),
-  "Image attachment missing"
+      .querySelector(".project-flow[open]")
+      ?.textContent?.includes("GitHub") === true,
+  "Issue provider picker did not open"
 );
-const rejected = "Keep this draft when the Host rejects the empty image";
-type(rejected);
-await delay(50);
-send.click();
+const cancelIssues = document.querySelector(
+  ".project-flow[open] > button:last-child"
+);
+if (!(cancelIssues instanceof HTMLButtonElement)) {
+  throw new Error("Cancel issue picker missing");
+}
+cancelIssues.click();
+await waitFor(
+  () => document.querySelector(".project-flow[open]") === null,
+  "Issue picker did not dismiss"
+);
+rowActions.click();
+await waitFor(
+  () => document.querySelector('.workspace-menu[role="menu"]') !== null,
+  "Workspace actions did not reopen for History"
+);
+const historyAction = [
+  ...document.querySelectorAll('.workspace-menu[role="menu"] button'),
+].find((button) => button.textContent?.includes("Thread History"));
+if (!(historyAction instanceof HTMLButtonElement)) {
+  throw new Error("Thread History action missing");
+}
+historyAction.click();
 await waitFor(
   () =>
-    document
-      .querySelector(".thread-notice")
-      ?.textContent?.includes("Invalid Thread prompt"),
-  "Rejected send did not show its error"
+    document.querySelector("#history-dialog-title")?.textContent ===
+      "Thread History" &&
+    [
+      ...document.querySelectorAll(".agent-dialog[open] .agent-options button"),
+    ].some((button) => button.textContent?.includes("Previous smoke Thread")),
+  "Thread History did not show previous Agent sessions"
 );
+/** @param {string} title - Thread title to find. */
+const historyRow = (title) =>
+  [
+    ...document.querySelectorAll("#history-dialog[open] .agent-options button"),
+  ].find((button) => button.textContent?.includes(title));
 check(
-  composer.value === rejected && !composer.disabled,
-  "Rejected send lost the editable draft"
+  historyRow("Previous smoke Thread")?.querySelector(".history-time")
+    ?.textContent === "now" &&
+    historyRow("Previous smoke Thread")?.querySelector(".history-preview")
+      ?.textContent === "You: Review the login cache" &&
+    historyRow("Minutes ago")?.querySelector(".history-time")?.textContent ===
+      "13min" &&
+    historyRow("Hours ago")?.querySelector(".history-time")?.textContent ===
+      "2h" &&
+    historyRow("Hours ago")?.querySelector(".history-preview")?.textContent ===
+      "Agent: Cache review complete" &&
+    historyRow("Days ago")?.querySelector(".history-time")?.textContent ===
+      "4d" &&
+    historyRow("Older date")?.querySelector(".history-time")?.textContent ===
+      new Date(Date.now() - 7 * 86_400_000).toLocaleDateString(),
+  "Thread History omitted message previews or extension time labels"
 );
-check(
-  document.querySelector(".composer-images")?.textContent?.includes("1 image"),
-  "Rejected send lost its image"
+const previousThread = historyRow("Previous smoke Thread");
+if (!(previousThread instanceof HTMLButtonElement)) {
+  throw new Error("Previous Thread action missing");
+}
+previousThread.click();
+await waitFor(
+  () =>
+    document.querySelector("#thread-title")?.textContent ===
+    "Previous smoke Thread",
+  "Thread History did not reopen the selected session"
+);
+const reopenedClose = document.querySelector(".mac-thread #close-thread");
+if (!(reopenedClose instanceof HTMLButtonElement)) {
+  throw new Error("Reopened Thread Close action missing");
+}
+reopenedClose.click();
+await waitFor(
+  () => document.querySelector(".mac-thread") === null,
+  "Reopened Thread did not close"
+);
+rowActions.click();
+await waitFor(
+  () => document.querySelector('.workspace-menu[role="menu"]') !== null,
+  "Workspace actions menu did not reopen"
+);
+const closeWorkspace = [
+  ...document.querySelectorAll('.workspace-menu[role="menu"] button'),
+].find((button) => button.textContent?.includes("Close Workspace"));
+if (!(closeWorkspace instanceof HTMLButtonElement)) {
+  throw new Error("Close Workspace action missing");
+}
+closeWorkspace.click();
+await waitFor(
+  () => document.querySelector("#navigator-list .workspace-row") === null,
+  "Close Workspace did not remove the Workspace from the navigator"
 );

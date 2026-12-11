@@ -67,10 +67,31 @@ const stopService = async (service: string): Promise<void> => {
 describe("signed macOS app", () => {
   test(
     "packaged Thread view sends prompts, renders Markdown, and loads older messages",
-    { timeout: 30_000 },
+    { timeout: 50_000 },
     async () => {
       const root = await mkdtemp(path.join(tmpdir(), "mischief-thread-ui-"));
-      const workspace = await realpath(root);
+      await mkdir(path.join(root, "project"));
+      const workspace = await realpath(path.join(root, "project"));
+      const git = async (...args: string[]): Promise<void> => {
+        assert.equal(
+          await waitForExit(
+            spawn("git", ["-C", workspace, ...args], { stdio: "ignore" })
+          ),
+          0
+        );
+      };
+      await git("init", "-b", "main");
+      await writeFile(path.join(workspace, "package.json"), "{}\n");
+      await git("add", "package.json");
+      await git(
+        "-c",
+        "user.name=Smoke",
+        "-c",
+        "user.email=smoke@example.test",
+        "commit",
+        "-m",
+        "Fixture"
+      );
       const profile = path.join(root, "profile");
       const socketPath = path.join(root, "run/host.sock");
       const threadId = "123e4567-e89b-4d3a-a456-426614174000";
@@ -96,12 +117,26 @@ const configOptions = [
   { id: "thinking", name: "Thinking", type: "select", currentValue: "low", options: [{ name: "Low", value: "low" }, { name: "High", value: "high" }] },
 ];
 const update = (id, text, kind = "agent_message_chunk") => send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: kind, messageId: id, content: { type: "text", text } } } });
+let activePromptId;
 readline.createInterface({ input: process.stdin }).on("line", line => {
   const m = JSON.parse(line);
-  if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
-  else if (m.method === "session/load") {
+  if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } } });
+  else if (m.method === "session/list") {
+    const now = Date.now();
+    send({ id: m.id, result: { sessions: [
+      { cwd: m.params.cwd, sessionId: "history-session", title: "Previous smoke Thread", updatedAt: new Date(now).toISOString(), _meta: { magPiAcp: { preview: "Review the login cache", previewRole: "user" } } },
+      { cwd: m.params.cwd, sessionId: "history-minutes", title: "Minutes ago", updatedAt: new Date(now - 13 * 60_000).toISOString() },
+      { cwd: m.params.cwd, sessionId: "history-hours", title: "Hours ago", updatedAt: new Date(now - 2 * 3_600_000).toISOString(), _meta: { magPiAcp: { preview: "Cache review complete", previewRole: "assistant" } } },
+      { cwd: m.params.cwd, sessionId: "history-days", title: "Days ago", updatedAt: new Date(now - 4 * 86_400_000).toISOString() },
+      { cwd: m.params.cwd, sessionId: "history-date", title: "Older date", updatedAt: new Date(now - 7 * 86_400_000).toISOString() },
+    ] } });
+  } else if (m.method === "session/load") {
+    send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "skill:review", description: "Review changes" }] } } });
+    send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: "usage_update", used: 25, size: 100 } } });
     for (let i = 0; i < 300; i++) update("history-" + i, "History " + i + (i === 299 ? "\n\n**restored**\n" : "\n"), i % 2 === 0 ? "user_message_chunk" : "agent_message_chunk");
     send({ id: m.id, result: { configOptions } });
+  } else if (m.method === "session/new") {
+    send({ id: m.id, result: { sessionId: "new-ui-session", configOptions } });
   } else if (m.method === "session/set_config_option") {
     configOptions.find((option) => option.id === m.params.configId).currentValue = m.params.value;
     // No notification: clients must also consume the confirmed RPC response.
@@ -112,7 +147,8 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     update("user-" + m.id, text, "user_message_chunk");
     update("reply-" + m.id, "## Reply to " + text + "\n\n**bo");
     update("reply-" + m.id, "ld**\n\n- item\n\n~~~js\nconst x = 1\n~~~\n\n<script>window.injected=true</script>\n\n[bad](javascript:alert(1))");
-    if (text === "Enter smoke") {
+    if (text.trim() === "Enter smoke") {
+      activePromptId = m.id;
       send({ id: "question", method: "elicitation/create", params: { sessionId: "ui-session", mode: "form", message: "Choose the next step", requestedSchema: { type: "object", properties: { answer: { type: "string", title: "Answer" } }, required: ["answer"] } } });
     } else {
       send({ id: m.id, result: { stopReason: "end_turn" } });
@@ -120,7 +156,8 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   } else if (m.id === "question") {
     if (m.result?.action !== "accept" || m.result.content?.answer !== "Do the footer first") throw new Error("Wrong elicitation response");
     update("accepted", "Answer accepted; still working");
-    // Keep the turn running: dismissal must not depend on turn completion.
+    // Keep the turn running long enough to verify interaction dismissal and the working indicator.
+    setTimeout(() => send({ id: activePromptId, result: { stopReason: "end_turn" } }), 1500);
   }
 });
 `
@@ -161,6 +198,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
         ),
         JSON.stringify({
           path: workspace,
+          projectRoot: workspace,
           status: "active",
           version: 1,
           writtenAt: Date.now(),
@@ -214,7 +252,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
         child = spawn(app, ["--smoke-thread"], {
           env,
           stdio: ["ignore", "ignore", "pipe"],
-          timeout: 20_000,
+          timeout: 45_000,
         });
         child.stderr?.on("data", (chunk: Buffer) => {
           errors += chunk.toString();
@@ -259,7 +297,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
             .map((line): unknown => JSON.parse(line)),
           [
             { sessionId: "ui-session", text: "Send smoke" },
-            { sessionId: "ui-session", text: "Enter smoke" },
+            { sessionId: "ui-session", text: "Enter smoke\n" },
           ]
         );
       } finally {
@@ -307,7 +345,11 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     );
     assert.match(html, /href="theme\.css"/u);
     assert.match(html, /href="app\.css"/u);
-    assert.match(css, /var\(--hl-accent\)/u);
+    assert.match(
+      await readFile(new URL("webview.css", resources), "utf-8"),
+      /var\(--hl-accent\)/u
+    );
+    assert.doesNotMatch(css, /\.footer-row|\.config-menu/u);
   });
 
   test(

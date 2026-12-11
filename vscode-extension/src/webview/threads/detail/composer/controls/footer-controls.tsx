@@ -1,4 +1,4 @@
-import { SvgIcon } from "../../../../icon";
+import { ComposerFooterRow } from "../../../../../../../shared/webview/thread/footer-row";
 import type {
   RenderedThreadDetail,
   RenderedTranscriptItem,
@@ -30,7 +30,7 @@ const AgentConfigControls = ({
   selected,
 }: {
   selected?: RenderedThreadDetail;
-}): React.JSX.Element | null => {
+}): React.JSX.Element[] | null => {
   if (!selected) {
     return null;
   }
@@ -38,17 +38,13 @@ const AgentConfigControls = ({
   if (!agentId) {
     return null;
   }
-  return (
-    <div id="configs">
-      {configOptions.map((config) => (
-        <ConfigControl
-          agentId={agentId}
-          config={config}
-          key={`${config.id}:${config.currentValue}`}
-        />
-      ))}
-    </div>
-  );
+  return configOptions.map((config) => (
+    <ConfigControl
+      agentId={agentId}
+      config={config}
+      key={`${config.id}:${config.currentValue}`}
+    />
+  ));
 };
 
 export const FooterControls = ({
@@ -70,7 +66,13 @@ export const FooterControls = ({
 }): React.JSX.Element => {
   const running = !answering && isRunning(selected);
   return (
-    <div className="footer-row">
+    <ComposerFooterRow
+      configControls={<AgentConfigControls selected={selected} />}
+      disabled={isSendDisabled(selected, setup)}
+      label={sendLabel(setup, running)}
+      onSend={onSend}
+      running={running}
+    >
       <HistoryControl
         items={historyItems}
         onJumpMessage={onJumpMessage}
@@ -85,18 +87,6 @@ export const FooterControls = ({
       {selected?.usage && selected.usage.size > 0 ? (
         <UsageControl usage={selected.usage} key={selected.id} />
       ) : null}
-      <AgentConfigControls selected={selected} />
-      <button
-        className={`action${running ? " stop" : ""}`}
-        id="send"
-        title={sendLabel(setup, running)}
-        aria-label={sendLabel(setup, running)}
-        disabled={isSendDisabled(selected, setup)}
-        onClick={onSend}
-      >
-        <SvgIcon className="send-icon" kind="send" />
-        <SvgIcon className="stop-icon" kind="stop" />
-      </button>
-    </div>
+    </ComposerFooterRow>
   );
 };

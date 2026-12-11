@@ -11,6 +11,24 @@ importers:
       '@agentclientprotocol/sdk':
         specifier: ^1.4.0
         version: 1.4.0(zod@4.6.5)
+      '@lexical/code':
+        specifier: ^0.53.0
+        version: 0.53.0(typescript@5.9.3)
+      '@lexical/link':
+        specifier: ^0.53.0
+        version: 0.53.0(typescript@5.9.3)
+      '@lexical/list':
+        specifier: ^0.53.0
+        version: 0.53.0(typescript@5.9.3)
+      '@lexical/markdown':
+        specifier: ^0.53.0
+        version: 0.53.0(typescript@5.9.3)
+      '@lexical/react':
+        specifier: ^0.53.0
+        version: 0.53.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(typescript@5.9.3)(yjs@13.6.33)
+      '@lexical/rich-text':
+        specifier: ^0.53.0
+        version: 0.53.0(typescript@5.9.3)
       '@types/node':
         specifier: ^22.20.1
         version: 22.20.1
@@ -20,6 +38,9 @@ importers:
       '@types/react-dom':
         specifier: ^19.2.5
         version: 19.2.5(@types/react@19.2.18)
+      lexical:
+        specifier: ^0.53.0
+        version: 0.53.0(typescript@5.9.3)
       oxlint:
         specifier: 1.83.0
         version: 1.83.0(oxlint-tsgolint@7.0.2002)

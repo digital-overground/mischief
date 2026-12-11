@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { Conversation } from "../../../../../shared/webview/thread/conversation";
+import { ThreadHeader } from "../../../../../shared/webview/thread/header";
 import type { AgentId } from "../../../agents/update";
 import { isNonEmpty } from "../../../present";
 import { AgentIcon } from "../../agent-icon";
 import { postMessage } from "../../bridge";
-import { SvgIcon } from "../../icon";
 import type {
   RenderedSetupStep,
   RenderedThreadsSnapshot,
@@ -14,19 +15,8 @@ import { Composer } from "./composer/composer";
 import { Interaction, InteractionQuestion } from "./interaction";
 import { PlanControl } from "./plan-control";
 import { SteeringControl } from "./steering-control";
-import { Transcript } from "./transcript";
 
 const noTranscriptItems: RenderedTranscriptItem[] = [];
-
-const Processing = ({ hidden }: { hidden: boolean }): React.JSX.Element => (
-  <div
-    id="processing"
-    aria-hidden={hidden}
-    aria-label={hidden ? undefined : "Agent is working"}
-    hidden={hidden}
-    role={hidden ? undefined : "status"}
-  />
-);
 
 // oxlint-disable-next-line complexity -- the component renders Thread state branches
 export const ThreadView = ({
@@ -139,6 +129,7 @@ export const ThreadView = ({
       : undefined;
   const processing = selected?.status === "running" && streaming !== true;
   const blocked = selected?.sessionOperation !== undefined;
+  const threadId = selected?.id;
   return (
     <section id="thread" aria-busy={blocked}>
       <div
@@ -150,81 +141,68 @@ export const ThreadView = ({
         }
         inert={blocked || selected?.interaction?.kind === "permission"}
       >
-        <header id="thread-header">
-          <div className="thread-header-agent">
-            {!setup &&
-              selected &&
-              (selected.id === null ? (
-                <button
-                  type="button"
-                  className="thread-agent"
-                  title="Choose Agent for new Thread"
-                  onClick={() => {
-                    postMessage({ type: "chooseAgent" });
-                  }}
-                >
-                  {selected.agentId ? (
-                    <AgentIcon id={selected.agentId} icons={agentIcons} />
-                  ) : (
-                    "Choose Agent"
-                  )}
-                  {" ▾"}
-                </button>
-              ) : (
-                <span
-                  className="thread-agent"
-                  title="This Thread's Agent cannot be changed"
-                >
-                  {selected.agentId ? (
-                    <AgentIcon id={selected.agentId} icons={agentIcons} />
-                  ) : (
-                    "Choose Agent"
-                  )}
-                </span>
-              ))}
-          </div>
-          <div className="thread-title-group">
-            <button
-              id="rename-thread"
-              title={isNonEmpty(selected?.id) ? "Rename Thread" : undefined}
-              aria-label={
-                isNonEmpty(selected?.id)
-                  ? `Rename Thread: ${selected.name}`
-                  : undefined
-              }
-              disabled={!isNonEmpty(selected?.id)}
-              onClick={() => {
-                if (isNonEmpty(selected?.id)) {
-                  postMessage({ id: selected.id, type: "renameThread" });
+        <ThreadHeader
+          agent={
+            <>
+              {!setup &&
+                selected &&
+                (selected.id === null ? (
+                  <button
+                    type="button"
+                    className="thread-agent"
+                    title="Choose Agent for new Thread"
+                    onClick={() => {
+                      postMessage({ type: "chooseAgent" });
+                    }}
+                  >
+                    {selected.agentId ? (
+                      <AgentIcon id={selected.agentId} icons={agentIcons} />
+                    ) : (
+                      "Choose Agent"
+                    )}
+                    {" ▾"}
+                  </button>
+                ) : (
+                  <span
+                    className="thread-agent"
+                    title="This Thread's Agent cannot be changed"
+                  >
+                    {selected.agentId ? (
+                      <AgentIcon id={selected.agentId} icons={agentIcons} />
+                    ) : (
+                      "Choose Agent"
+                    )}
+                  </span>
+                ))}
+            </>
+          }
+          name={setup ? "Setup" : (selected?.name ?? "Thread")}
+          onRename={
+            isNonEmpty(threadId)
+              ? () => {
+                  postMessage({ id: threadId, type: "renameThread" });
                 }
-              }}
-            >
-              <span className="heading" id="thread-title">
-                {setup ? "Setup" : (selected?.name ?? "Thread")}
-              </span>
-              <SvgIcon className="thread-action-icon" kind="pencil" />
-            </button>
-          </div>
-          <div className="thread-header-actions">
-            <button
-              className="icon"
-              id="close-thread"
-              title="Close Thread"
-              aria-label="Close Thread"
-              disabled={!isNonEmpty(selected?.id)}
-              onClick={() => {
-                if (isNonEmpty(selected?.id)) {
-                  postMessage({ id: selected.id, type: "removeThread" });
+              : undefined
+          }
+          onClose={
+            isNonEmpty(threadId)
+              ? () => {
+                  postMessage({ id: threadId, type: "removeThread" });
                 }
-              }}
-            >
-              <SvgIcon className="thread-action-icon" kind="x" />
-            </button>
-          </div>
-        </header>
-        <div
-          id="chat"
-          ref={chat}
+              : undefined
+          }
+        />
+        <Conversation
+          contentRef={chatContent}
+          hasOlder={selected?.hasOlder === true}
+          onAction={postMessage}
+          onCopied={() => {
+            setCopyNotice((notice) => notice + 1);
+          }}
+          onLoadOlder={() => {
+            prependHeight.current = chat.current?.scrollHeight ?? null;
+            postMessage({ type: "loadOlder" });
+          }}
           onScroll={(event) => {
             const container = event.currentTarget;
             shouldStick.current =
@@ -246,67 +224,50 @@ export const ThreadView = ({
               }
             }
           }}
+          onSetupOptionChange={(id, checked) => {
+            setSelectedSetupOptions((current) =>
+              checked
+                ? [...new Set([...current, id])]
+                : current.filter((candidate) => candidate !== id)
+            );
+          }}
+          processing={processing}
+          scrollRef={chat}
+          selected={selected && { ...selected, items: historyItems }}
+          selectedSetupOptions={selectedSetupOptions}
+          setup={setup}
+          transcriptKey={setup ? "setup" : (selected?.id ?? "none")}
+          visibleCount={visibleCount}
         >
-          <div id="chat-content" ref={chatContent}>
-            {selected?.hasOlder === true ? (
+          {selected?.interaction?.kind === "elicitation" ? (
+            <InteractionQuestion interaction={selected.interaction} />
+          ) : null}
+          <div id="notice">{selected?.error ?? ""}</div>
+          <div id="actions">
+            {selected?.status === "error" ? (
               <button
-                type="button"
+                className="action primary"
+                title="Retry"
                 onClick={() => {
-                  prependHeight.current = chat.current?.scrollHeight ?? null;
-                  postMessage({ type: "loadOlder" });
+                  postMessage({ type: "retry" });
                 }}
               >
-                Load older messages
+                Retry
               </button>
             ) : null}
-            <Transcript
-              onCopied={() => {
-                setCopyNotice((notice) => notice + 1);
-              }}
-              selected={selected && { ...selected, items: historyItems }}
-              onSetupOptionChange={(id, checked) => {
-                setSelectedSetupOptions((current) =>
-                  checked
-                    ? [...new Set([...current, id])]
-                    : current.filter((candidate) => candidate !== id)
-                );
-              }}
-              selectedSetupOptions={selectedSetupOptions}
-              setup={setup}
-              visibleCount={visibleCount}
-              key={setup ? "setup" : (selected?.id ?? "none")}
-            />
-            {selected?.interaction?.kind === "elicitation" ? (
-              <InteractionQuestion interaction={selected.interaction} />
+            {selected?.authentication ? (
+              <button
+                className="action primary"
+                title="Authenticate Agent"
+                onClick={() => {
+                  postMessage({ type: "authenticate" });
+                }}
+              >
+                {selected.authentication.label}
+              </button>
             ) : null}
-            <div id="notice">{selected?.error ?? ""}</div>
-            <div id="actions">
-              {selected?.status === "error" ? (
-                <button
-                  className="action primary"
-                  title="Retry"
-                  onClick={() => {
-                    postMessage({ type: "retry" });
-                  }}
-                >
-                  Retry
-                </button>
-              ) : null}
-              {selected?.authentication ? (
-                <button
-                  className="action primary"
-                  title="Authenticate Agent"
-                  onClick={() => {
-                    postMessage({ type: "authenticate" });
-                  }}
-                >
-                  {selected.authentication.label}
-                </button>
-              ) : null}
-            </div>
-            <Processing hidden={!processing} />
           </div>
-        </div>
+        </Conversation>
         <SteeringControl messages={selected?.steering ?? []} />
         <PlanControl plan={plan} key={plan?.id ?? "no-plan"} />
         {selected?.interaction?.kind === "elicitation" ? (

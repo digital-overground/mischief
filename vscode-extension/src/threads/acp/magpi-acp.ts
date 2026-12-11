@@ -1,7 +1,7 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 
+import { magpiSessionPreview } from "../../../../shared/acp/magpi-session-preview";
 import { isRecord } from "../../present";
-import type { AgentHistoryEntry } from "../model";
 import type { AcpExtension } from "./models";
 
 export const BRANCH_SUMMARY_CAPABILITY = "magpi-acp/branch-summary";
@@ -23,17 +23,7 @@ export const magpiAcpExtension: AcpExtension = {
     meta?.[BRANCH_SUMMARY_CAPABILITY] === true
       ? "branchSummary"
       : undefined,
-  sessionPreview: (
-    meta
-  ): Pick<AgentHistoryEntry, "preview" | "previewRole"> => {
-    const preview = metadata(meta)?.magPiAcp;
-    const value = metadata(preview);
-    return typeof value?.preview === "string" &&
-      value.preview.length <= 160 &&
-      (value.previewRole === "user" || value.previewRole === "assistant")
-      ? { preview: value.preview, previewRole: value.previewRole }
-      : {};
-  },
+  sessionPreview: magpiSessionPreview,
   visibleMessageText: (sessionUpdate, text) =>
     sessionUpdate === "user_message_chunk"
       ? (text.split("\n[Embedded Context] ", 1)[0] ?? "")
