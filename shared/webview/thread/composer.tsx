@@ -248,7 +248,6 @@ const ComposerInput = ({
   // shortcut: paste labels are editable text; use editor nodes if editing inside labels is needed.
   const pastes = useRef(new Map<string, string>());
   const [images, setImages] = useState<TranscriptImage[]>([]);
-  const [focused, setFocused] = useState(false);
   const [missingAnswer, setMissingAnswer] = useState(false);
   const [sending, setSending] = useState(false);
   const submitting = useRef(false);
@@ -399,10 +398,19 @@ const ComposerInput = ({
 
   useEffect(() => {
     setMissingAnswer(false);
-    if (autoFocus && (selected?.agentId || setup)) {
+    if (selected?.interaction?.kind === "elicitation") {
+      box.current?.blur();
+    } else if (autoFocus && (selected?.agentId || setup)) {
       editor.focus();
     }
-  }, [autoFocus, editor, selected?.agentId, selected?.interaction?.id, setup]);
+  }, [
+    autoFocus,
+    editor,
+    selected?.agentId,
+    selected?.interaction?.id,
+    selected?.interaction?.kind,
+    setup,
+  ]);
 
   const finish = (result: Promise<unknown> | null, clear: () => void): void => {
     if (!result) {
@@ -689,6 +697,8 @@ const ComposerInput = ({
   let placeholder = "Choose an Agent to start a Thread";
   if (setup) {
     placeholder = "Press Enter to continue";
+  } else if (selected?.interaction?.kind === "elicitation") {
+    placeholder = "Add context or type a custom response";
   } else if (selected?.agentId) {
     placeholder = `Message ${agentConfig[selected.agentId].name} — @ to include context, / for commands`;
   }
@@ -714,19 +724,8 @@ const ComposerInput = ({
               aria-multiline="true"
               aria-placeholder={placeholder}
               placeholder={
-                <div
-                  className="composer-placeholder"
-                  style={{ visibility: focused ? "hidden" : "visible" }}
-                >
-                  {placeholder}
-                </div>
+                <div className="composer-placeholder">{placeholder}</div>
               }
-              onFocus={() => {
-                setFocused(true);
-              }}
-              onBlur={() => {
-                setFocused(false);
-              }}
               onKeyDown={handleKeyDown}
               onKeyDownCapture={handleShiftEnter}
               tabIndex={0}

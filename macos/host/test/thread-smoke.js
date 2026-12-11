@@ -46,6 +46,10 @@ await waitFor(
   "Thread did not load"
 );
 check(
+  typeof window.history.state === "string",
+  "Selection is not saved for reload"
+);
+check(
   [...document.querySelectorAll("#transcript strong")].some(
     (element) => element.textContent === "restored"
   ),
@@ -485,8 +489,11 @@ check(
 );
 composer.focus();
 await waitFor(
-  () => getComputedStyle(composerPlaceholder).visibility === "hidden",
-  "Composer hint did not clear on focus"
+  () =>
+    document.activeElement === composer &&
+    (!document.hasFocus() ||
+      getComputedStyle(composerPlaceholder).visibility === "hidden"),
+  "Composer did not focus or its hint stayed visible in the active window"
 );
 const caret = window.getSelection();
 check(
@@ -748,8 +755,30 @@ check(
   "Unsafe Markdown rendered as active content"
 );
 await waitFor(
-  () => document.querySelector("#interaction-form") !== null,
-  "Elicitation did not reach the shared composer"
+  () =>
+    document.querySelector("#interaction-form") !== null &&
+    document.activeElement !== composer &&
+    composer.getAttribute("aria-placeholder") ===
+      "Add context or type a custom response",
+  "Elicitation did not update the placeholder and unfocus the composer"
+);
+const requestQuestion = document.querySelector("#interaction-question");
+const requestForm = document.querySelector("#interaction-form");
+check(
+  requestQuestion !== null &&
+    requestForm !== null &&
+    requestQuestion.closest(".mac-elicitation") ===
+      requestForm.closest(".mac-elicitation") &&
+    requestQuestion.closest(".mac-transcript") === null &&
+    requestForm.getBoundingClientRect().top -
+      requestQuestion.getBoundingClientRect().bottom <
+      24,
+  "Elicitation question and answer controls are not grouped above the composer"
+);
+check(
+  send.getAttribute("aria-label") === "Send" &&
+    !send.classList.contains("stop"),
+  "Elicitation composer shows Stop instead of Send"
 );
 type("Do the footer first");
 await delay(50);
@@ -772,6 +801,10 @@ await waitFor(
 await waitFor(
   () => document.querySelector("#interaction-form") === null,
   "Answered elicitation still occupies the composer"
+);
+check(
+  send.getAttribute("aria-label") === "Stop" && send.classList.contains("stop"),
+  "Composer did not restore Stop when the Agent resumed"
 );
 check(
   !document.body.textContent?.includes("Choose the next step"),

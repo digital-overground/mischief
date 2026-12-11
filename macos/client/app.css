@@ -44,15 +44,55 @@ body {
   min-height: 0;
   flex-direction: column;
 }
-/* An empty editor has nothing to scroll; let WebKit paint its native caret without a scroll layer. */
+/* shortcut: give WebKit an inline text box for the native caret on an otherwise empty line. */
 .mac-thread #composer:has(> p:only-child > br:only-child) {
   overflow: visible;
+}
+.mac-thread #composer > p:only-child:has(> br:only-child)::before {
+  content: "\200b";
 }
 .mac-transcript {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
   overflow-anchor: none;
+}
+.mac-elicitation {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 40vh;
+  margin: 4px 8px 8px;
+  overflow-y: auto;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  border-left: 2px solid var(--hl-warning);
+  border-radius: 4px;
+  background: color-mix(
+    in srgb,
+    var(--hl-warning) 7%,
+    var(--vscode-editor-background, var(--vscode-sideBar-background))
+  );
+}
+.mac-elicitation .inline-interaction-question {
+  padding: 8px 14px 0;
+  overflow-wrap: anywhere;
+}
+.mac-elicitation .interaction-heading {
+  margin-bottom: 10px;
+  color: var(--hl-warning);
+}
+.mac-elicitation .interaction-question {
+  margin: 0;
+  font-family: var(--mischief-mono-font);
+  font-size: 13px;
+}
+.mac-elicitation .interaction-inline {
+  overflow: visible;
+  border: 0;
+  background: transparent;
+}
+.mac-elicitation .interaction-body {
+  min-height: 32px;
+  padding: 4px 14px 6px;
 }
 .thread-notice {
   margin: 10px 0;

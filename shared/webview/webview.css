@@ -2176,6 +2176,9 @@ footer {
   );
   pointer-events: none;
 }
+.composer-editor:focus-within .composer-placeholder {
+  visibility: hidden;
+}
 #composer {
   display: block;
   width: 100%;

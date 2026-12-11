@@ -428,9 +428,9 @@ const Composer = ({
           ) : null
         }
         disabled={sending || !agentId}
-        label={running ? "Stop" : "Send"}
+        label={running && interaction?.kind !== "elicitation" ? "Stop" : "Send"}
         onSend={onSend}
-        running={running}
+        running={running && interaction?.kind !== "elicitation"}
       >
         <HistoryControl
           items={historyItems}
@@ -507,7 +507,13 @@ const App = (): React.JSX.Element => {
   const [hostThreads, setHostThreads] = useState<Thread[]>([]);
   const [contextItems, setContextItems] = useState<string[]>([]);
   const [copyNotice, setCopyNotice] = useState(0);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => {
+    const previous: unknown = window.history.state;
+    return typeof previous === "string" ? previous : null;
+  });
+  useLayoutEffect(() => {
+    window.history.replaceState(selected, "");
+  }, [selected]);
   const [transcript, setTranscript] = useState<RenderedTranscriptItem[]>([]);
   const [visibleCount, setVisibleCount] = useState(100);
   const scroll = useRef<HTMLDivElement>(null);
@@ -1222,9 +1228,6 @@ const App = (): React.JSX.Element => {
                     selectedSetupOptions={[]}
                     visibleCount={visibleCount}
                   >
-                    {interaction?.kind === "elicitation" ? (
-                      <InteractionQuestion interaction={interaction} />
-                    ) : null}
                     {notice !== "" || selectedThread.error !== undefined ? (
                       <div className="thread-notice" role="status">
                         {notice !== "" ? notice : selectedThread.error}
@@ -1251,28 +1254,31 @@ const App = (): React.JSX.Element => {
                     ) : null}
                   </Conversation>
                   {interaction?.kind === "elicitation" ? (
-                    <Interaction
-                      interaction={interaction}
-                      onCancel={() => {
-                        void request("threadCancel", {
-                          threadId: selectedThread.id,
-                        });
-                      }}
-                      onRespond={(id, response) => {
-                        void respondToInteraction(
-                          selectedThread.id,
-                          id,
-                          interaction.kind,
-                          response
-                        ).catch((error: unknown) => {
-                          setNotice(
-                            error instanceof Error
-                              ? error.message
-                              : String(error)
-                          );
-                        });
-                      }}
-                    />
+                    <div className="mac-elicitation">
+                      <InteractionQuestion interaction={interaction} />
+                      <Interaction
+                        interaction={interaction}
+                        onCancel={() => {
+                          void request("threadCancel", {
+                            threadId: selectedThread.id,
+                          });
+                        }}
+                        onRespond={(id, response) => {
+                          void respondToInteraction(
+                            selectedThread.id,
+                            id,
+                            interaction.kind,
+                            response
+                          ).catch((error: unknown) => {
+                            setNotice(
+                              error instanceof Error
+                                ? error.message
+                                : String(error)
+                            );
+                          });
+                        }}
+                      />
+                    </div>
                   ) : null}
                   <Composer
                     agentId={selectedThread.agentId}
