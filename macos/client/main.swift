@@ -215,6 +215,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NSApp.terminate(nil) }
         }
         if arguments.contains("--smoke-close") {
+            precondition(sourceLine("L87") == 87 && sourceLine("L564-L572") == 564 && sourceLine("L32-36") == 32)
+            precondition(sourceLine("L0") == nil && sourceLine("L87x") == nil)
             guard let window, let webView else { fatalError("Diagnostic window did not open") }
             precondition(window.toolbar?.items.map(\.itemIdentifier) == toolbarItems, "Native toolbar items are missing")
             precondition(webView.convert(webView.bounds, to: nil).maxY <= window.contentLayoutRect.maxY, "Web content overlaps the native title bar")
@@ -512,11 +514,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         case "openFile":
             guard let path = body["path"] as? String,
                   let workspace = body["workspace"] as? String else { return }
-            openFile(path, in: workspace)
+            openFile(path, in: workspace, line: body["line"] as? Int)
         case "openTranscriptLink":
             guard let href = body["href"] as? String,
                   let workspace = body["workspace"] as? String else { return }
-            openFile(href.components(separatedBy: "#").first ?? href, in: workspace)
+            let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let path = parts.first, !path.isEmpty else { return }
+            openFile(String(path), in: workspace, line: parts.count == 2 ? sourceLine(parts[1]) : nil)
         case "openWorkspace", "openThread":
             guard let path = body["path"] as? String, library?.workspaces?.contains(where: { $0.path == path }) == true else { return }
             if action == "openThread" {
@@ -666,7 +670,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         }
     }
 
-    private func openFile(_ requestedPath: String, in workspace: String) {
+    private func sourceLine(_ fragment: Substring) -> Int? {
+        guard fragment.range(of: #"\AL[1-9][0-9]*(?:-L?[1-9][0-9]*)?\z"#, options: .regularExpression) != nil else { return nil }
+        return Int(fragment.dropFirst().prefix(while: { $0 != "-" }))
+    }
+
+    private func openFile(_ requestedPath: String, in workspace: String, line: Int?) {
         guard library?.workspaces?.contains(where: { $0.path == workspace }) == true,
               requestedPath.count <= 32_768,
               let decoded = requestedPath.removingPercentEncoding else { return }
@@ -677,6 +686,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         let candidate = requested.resolvingSymlinksInPath().standardizedFileURL
         guard candidate.path == root.path || candidate.path.hasPrefix(root.path + "/"),
               FileManager.default.fileExists(atPath: candidate.path) else { return }
+        if let line, line > 0,
+           let app = NSWorkspace.shared.urlForApplication(toOpen: candidate),
+           Bundle(url: app)?.bundleIdentifier == "com.apple.dt.Xcode" {
+            let xed = Process()
+            xed.executableURL = app.appendingPathComponent("Contents/Developer/usr/bin/xed")
+            xed.arguments = ["--line", String(line), candidate.path]
+            xed.terminationHandler = { process in
+                if process.terminationStatus != 0 {
+                    DispatchQueue.main.async { NSWorkspace.shared.open(candidate) }
+                }
+            }
+            if (try? xed.run()) != nil { return }
+        }
         NSWorkspace.shared.open(candidate)
     }
 

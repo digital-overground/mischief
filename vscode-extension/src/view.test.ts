@@ -3480,7 +3480,7 @@ describe("view provider", () => {
             {
               id: "assistant-1",
               kind: "assistant",
-              text: "**Bold** <script>alert(1)</script> [Open](file:///workspace/src/view.ts) `RoundReview.swift:27` and `Sources/View/PlayerInput.swift:307–308`.\n\n```typescript\nconst answer: number = 42;\n```",
+              text: "**Bold** <script>alert(1)</script> [Open](file:///workspace/src/view.ts) `RoundReview.swift:27` and `Sources/View/PlayerInput.swift:307–308`. [`EditScorecard.swift:87`](Sources/Game/EditScorecard.swift#L87)\n\n```typescript\nconst answer: number = 42;\n```",
             },
           ],
         },
@@ -3505,7 +3505,7 @@ describe("view provider", () => {
     const html = state.threads.selected.items[0]?.html;
     expect(
       html?.startsWith(
-        '<p><strong>Bold</strong> &lt;script&gt;alert(1)&lt;/script&gt; <a href="file:///workspace/src/view.ts">Open</a> <a href="RoundReview.swift#L27"><code>RoundReview.swift:27</code></a> and <a href="Sources/View/PlayerInput.swift#L307"><code>Sources/View/PlayerInput.swift:307–308</code></a>.</p>\n'
+        '<p><strong>Bold</strong> &lt;script&gt;alert(1)&lt;/script&gt; <a href="file:///workspace/src/view.ts">Open</a> <a href="RoundReview.swift#L27"><code>RoundReview.swift:27</code></a> and <a href="Sources/View/PlayerInput.swift#L307"><code>Sources/View/PlayerInput.swift:307–308</code></a>. <a href="Sources/Game/EditScorecard.swift#L87"><code>EditScorecard.swift:87</code></a></p>\n'
       )
     ).toBeTruthy();
     expect({

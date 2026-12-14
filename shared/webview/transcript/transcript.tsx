@@ -20,10 +20,13 @@ const nonEmpty = (value: string | undefined, fallback: string): string =>
 const fileReference =
   /^(?:[A-Za-z0-9_@.+~-]+\/)*[A-Za-z0-9_@.+~-]+\.[A-Za-z0-9_+-]+(?::[1-9]\d*)?$/u;
 const linkFileReferences = (html: string): string =>
-  html.replaceAll(/<code>(?<path>[^<\s]+)<\/code>/gu, (source, path: string) =>
-    fileReference.test(path)
-      ? `<a class="transcript-file" href="${path.replace(":", "#L")}"><code>${path}</code></a>`
-      : source
+  // Match existing anchors as a unit so inline code cannot replace their href.
+  html.replaceAll(
+    /<a\b[^>]*>[\s\S]*?<\/a>|<code>(?<path>[^<\s]+)<\/code>/gu,
+    (source, path: string | undefined) =>
+      path !== undefined && fileReference.test(path)
+        ? `<a class="transcript-file" href="${path.replace(":", "#L")}"><code>${path}</code></a>`
+        : source
   );
 
 const PlainBody = ({

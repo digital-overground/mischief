@@ -220,7 +220,13 @@ markdown.renderer.rules.code_inline = (
     defaultCodeInline?.(tokens, index, options, env, renderer) ??
     `<code>${markdown.utils.escapeHtml(token.content)}</code>`;
   const match = fileReference.exec(token.content);
-  if (match?.groups === undefined) {
+  if (
+    match?.groups === undefined ||
+    tokens
+      .slice(0, index)
+      .findLast(({ type }) => type === "link_open" || type === "link_close")
+      ?.type === "link_open"
+  ) {
     return rendered;
   }
   const href = `${match.groups.file

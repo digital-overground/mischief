@@ -3139,7 +3139,7 @@ describe("React webview", () => {
     }
     state.threads.selected.items = [
       {
-        html: "<p>Changed <code>src/view.ts:3</code></p>",
+        html: '<p>Changed <code>src/view.ts:3</code> and <a href="Sources/Game/EditScorecard.swift#L87"><code>EditScorecard.swift:87</code></a></p>',
         id: "assistant",
         kind: "assistant",
       },
@@ -3149,18 +3149,25 @@ describe("React webview", () => {
     });
     postMessage.mockClear();
 
-    const link = document.querySelector<HTMLAnchorElement>("#transcript a");
-    if (!link) {
-      throw new Error("Missing transcript file link");
+    const refs = [...document.querySelectorAll("#transcript code")];
+    for (const ref of refs) {
+      const click = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        ref.dispatchEvent(click);
+      });
+      expect(click.defaultPrevented).toBeTruthy();
     }
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    act(() => {
-      link.dispatchEvent(click);
-    });
 
-    expect(click.defaultPrevented).toBeTruthy();
-    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+    expect(postMessage).toHaveBeenCalledTimes(2);
+    expect(postMessage).toHaveBeenNthCalledWith(1, {
       href: "src/view.ts#L3",
+      type: "openTranscriptLink",
+    });
+    expect(postMessage).toHaveBeenNthCalledWith(2, {
+      href: "Sources/Game/EditScorecard.swift#L87",
       type: "openTranscriptLink",
     });
     await unmount();
