@@ -58,7 +58,7 @@ const IgnoredFiles = ({
   const prioritized = entries.filter(sensitive);
   const ordinary = entries.filter((entry) => !sensitive(entry));
   return (
-    <>
+    <div className="project-setup-files">
       <section className="project-setup-common">
         {creating ? (
           <h4>Commonly copied files</h4>
@@ -85,7 +85,7 @@ const IgnoredFiles = ({
           {ordinary.map(renderEntry)}
         </details>
       ) : null}
-    </>
+    </div>
   );
 };
 
@@ -144,86 +144,88 @@ const SetupDialog = ({
           ×
         </button>
       </div>
-      {creating ? (
-        <section className="project-setup-section workspace-preview">
-          <h3>Workspace details</h3>
-          <div className="workspace-preview-row">
-            <SvgIcon kind="folder" />
-            <div>
-              <strong>Worktree location:</strong>
-              <span className="workspace-preview-path">
-                {setup?.workspace?.path}
-              </span>
-            </div>
-          </div>
-          <div className="workspace-preview-row">
-            <SvgIcon kind="gitBranch" />
-            <div>
-              <strong>Branch:</strong> {setup?.workspace?.branch}
-            </div>
-          </div>
-        </section>
-      ) : null}
-      {setup?.review === true ? (
-        <p className="project-setup-warning" role="alert">
-          Project settings inputs or the command have changed. Verify these
-          settings before proceeding.
-        </p>
-      ) : null}
-      {creating ? null : (
-        <h3 className="project-setup-group">New Workspaces</h3>
-      )}
-      <section className="project-setup-section">
+      <div className="project-setup-content">
         {creating ? (
-          <h3>Files to be copied</h3>
-        ) : (
-          <h4>
-            Ignored Files to Copy{" "}
-            <Info text="Copy these currently gitignored files to new Workspaces" />
-          </h4>
-        )}
-        <IgnoredFiles
-          creating={creating}
-          entries={setup?.entries ?? []}
-          selected={selected}
-          onChange={setSelected}
-        />
-      </section>
-      <section className="project-setup-section project-setup-command">
-        {creating ? (
-          <h3>Commands to run</h3>
-        ) : (
-          <h4>
-            Setup Commands{" "}
-            <Info text="Run these commands in the new Workspace terminal after it opens." />
-          </h4>
-        )}
+          <section className="project-setup-section workspace-preview">
+            <h3>Workspace details</h3>
+            <div className="workspace-preview-row">
+              <SvgIcon kind="folder" />
+              <div>
+                <strong>Worktree location:</strong>
+                <span className="workspace-preview-path">
+                  {setup?.workspace?.path}
+                </span>
+              </div>
+            </div>
+            <div className="workspace-preview-row">
+              <SvgIcon kind="gitBranch" />
+              <div>
+                <strong>Branch:</strong> {setup?.workspace?.branch}
+              </div>
+            </div>
+          </section>
+        ) : null}
+        {setup?.review === true ? (
+          <p className="project-setup-warning" role="alert">
+            Project settings inputs or the command have changed. Verify these
+            settings before proceeding.
+          </p>
+        ) : null}
         {creating ? null : (
-          <div className="setup-suggestions">
-            <h5>Detected setup commands:</h5>
-            {setup?.suggestions.map((suggestion) => (
-              <button
-                className="action"
-                key={suggestion}
-                type="button"
-                onClick={() => {
-                  setCommand(suggestion);
-                }}
-              >
-                {suggestion}
-              </button>
-            ))}
-          </div>
+          <h3 className="project-setup-group">New Workspaces</h3>
         )}
-        <textarea
-          aria-label={creating ? "Commands to run" : "Setup Commands"}
-          value={command}
-          rows={4}
-          onChange={(event) => {
-            setCommand(event.currentTarget.value);
-          }}
-        />
-      </section>
+        <section className="project-setup-section project-setup-ignored">
+          {creating ? (
+            <h3>Files to be copied</h3>
+          ) : (
+            <h4>
+              Ignored Files to Copy{" "}
+              <Info text="Copy these currently gitignored files to new Workspaces" />
+            </h4>
+          )}
+          <IgnoredFiles
+            creating={creating}
+            entries={setup?.entries ?? []}
+            selected={selected}
+            onChange={setSelected}
+          />
+        </section>
+        <section className="project-setup-section project-setup-command">
+          {creating ? (
+            <h3>Commands to run</h3>
+          ) : (
+            <h4>
+              Setup Commands{" "}
+              <Info text="Run these commands in the new Workspace terminal after it opens." />
+            </h4>
+          )}
+          {creating ? null : (
+            <div className="setup-suggestions">
+              <h5>Detected setup commands:</h5>
+              {setup?.suggestions.map((suggestion) => (
+                <button
+                  className="action"
+                  key={suggestion}
+                  type="button"
+                  onClick={() => {
+                    setCommand(suggestion);
+                  }}
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          )}
+          <textarea
+            aria-label={creating ? "Commands to run" : "Setup Commands"}
+            value={command}
+            rows={4}
+            onChange={(event) => {
+              setCommand(event.currentTarget.value);
+            }}
+          />
+        </section>
+      </div>
       <div className="project-setup-actions">
         <button
           className="action"

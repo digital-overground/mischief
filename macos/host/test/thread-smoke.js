@@ -45,8 +45,13 @@ await waitFor(
     document.querySelector("#transcript")?.textContent?.includes("History 299"),
   "Thread did not load"
 );
+/** @type {unknown} */
+const viewBeforeResize = window.history.state;
 check(
-  typeof window.history.state === "string",
+  typeof viewBeforeResize === "object" &&
+    viewBeforeResize !== null &&
+    "threadId" in viewBeforeResize &&
+    typeof viewBeforeResize.threadId === "string",
   "Selection is not saved for reload"
 );
 check(
@@ -197,19 +202,37 @@ await waitFor(
   () => document.querySelector(".agent-dialog") === null,
   "Agent chooser did not dismiss"
 );
-const toolbarRefresh = [...document.querySelectorAll(".toolbar button")].find(
-  (button) => button.textContent?.includes("Refresh")
+const toolbarRefresh = document.querySelector(
+  ".toolbar button.action:not(.primary)"
 );
-if (!(toolbarRefresh instanceof HTMLButtonElement)) {
-  throw new Error("Toolbar Refresh action missing");
+const toolbarAdd = document.querySelector(".toolbar button.action.primary");
+if (
+  !(toolbarRefresh instanceof HTMLButtonElement) ||
+  !(toolbarAdd instanceof HTMLButtonElement)
+) {
+  throw new Error("Themed workspace buttons are missing");
+}
+check(
+  toolbarRefresh.textContent.includes("Refresh") &&
+    toolbarAdd.textContent.includes("Add Workspace") &&
+    toolbarRefresh.querySelector("svg") !== null &&
+    toolbarAdd.querySelector("svg") !== null,
+  "Workspace toolbar does not use the original labeled icon buttons"
+);
+for (const button of [toolbarRefresh, toolbarAdd]) {
+  const icon = button.querySelector("svg")?.getBoundingClientRect();
+  const bounds = button.getBoundingClientRect();
+  const style = getComputedStyle(button);
+  check(
+    icon !== undefined &&
+      Math.abs(icon.top + icon.height / 2 - (bounds.top + bounds.height / 2)) <
+        1 &&
+      style.paddingLeft === style.paddingRight &&
+      style.paddingTop === style.paddingBottom,
+    "Workspace toolbar button icon is off-center or padding is uneven"
+  );
 }
 toolbarRefresh.click();
-const toolbarAdd = [...document.querySelectorAll(".toolbar button")].find(
-  (button) => button.textContent?.includes("Add Workspace")
-);
-if (!(toolbarAdd instanceof HTMLButtonElement)) {
-  throw new Error("Toolbar Add Workspace action missing");
-}
 // shortcut: NSOpenPanel cannot display in a background smoke app; check its native picker in a foreground manual pass.
 const workspaceMenu = document.querySelector("#workspace-header-trigger");
 if (!(workspaceMenu instanceof HTMLButtonElement)) {
@@ -408,14 +431,20 @@ await waitFor(
   () => !captured && !split.classList.contains("dragging"),
   "Drag did not finish"
 );
-const toolbar = document.querySelector(".toolbar");
-if (!(toolbar instanceof HTMLElement)) {
-  throw new Error("Toolbar missing");
-}
+/** @type {unknown} */
+const viewAfterResize = window.history.state;
 check(
-  toolbar.getBoundingClientRect().top === 0 &&
-    getComputedStyle(toolbar).paddingLeft === "88px",
-  "Toolbar does not share the titlebar row beside the window controls"
+  typeof viewAfterResize === "object" &&
+    viewAfterResize !== null &&
+    "navigatorWidth" in viewAfterResize &&
+    viewAfterResize.navigatorWidth ===
+      Number(divider.getAttribute("aria-valuenow")),
+  "Sidebar width is not saved for reload"
+);
+check(
+  split.getBoundingClientRect().top >=
+    toolbarAdd.getBoundingClientRect().bottom,
+  "Workspace toolbar overlaps the split view"
 );
 check(
   document.querySelector('footer input[type="file"]') === null,
@@ -956,6 +985,34 @@ const settingsSave = document.querySelector(
 if (!(settingsSave instanceof HTMLButtonElement)) {
   throw new Error("Project Settings save missing");
 }
+const settingsDialog = settingsSave.closest("dialog");
+const ignoredFiles = settingsDialog?.querySelector(".project-setup-files");
+const settingsContent = settingsDialog?.querySelector(".project-setup-content");
+const ignoredToggle = ignoredFiles?.querySelector("summary");
+if (
+  !settingsDialog ||
+  !ignoredFiles ||
+  !(ignoredToggle instanceof HTMLElement)
+) {
+  throw new Error("Ignored files list missing");
+}
+const settingsHeight = settingsDialog.getBoundingClientRect().height;
+const saveTop = settingsSave.getBoundingClientRect().top;
+ignoredToggle.click();
+await waitFor(
+  () => ignoredFiles.scrollHeight > ignoredFiles.clientHeight,
+  "Expanded ignored files do not overflow their internal scroller"
+);
+ignoredFiles.scrollTop = ignoredFiles.scrollHeight;
+check(
+  ignoredFiles.scrollTop > 0 &&
+    settingsContent?.scrollHeight === settingsContent?.clientHeight &&
+    settingsDialog.getBoundingClientRect().height === settingsHeight &&
+    settingsSave.getBoundingClientRect().top === saveTop &&
+    settingsSave.getBoundingClientRect().bottom <=
+      settingsDialog.getBoundingClientRect().bottom,
+  "Scrolling ignored files resized Project Settings or moved Save"
+);
 settingsSave.click();
 await waitFor(
   () => document.querySelector("#project-setup-dialog[open]") === null,

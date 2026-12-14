@@ -5,14 +5,18 @@ const minimumNavigator = 220;
 const minimumThread = 320;
 
 export const SplitView = ({
+  initialWidth = 300,
   navigator,
+  onResizeEnd,
   thread,
 }: {
+  initialWidth?: number;
   navigator: ReactNode;
+  onResizeEnd?: (width: number) => void;
   thread: ReactNode;
 }): React.JSX.Element => {
   const container = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(300);
+  const [width, setWidth] = useState(Math.max(initialWidth, minimumNavigator));
   const [available, setAvailable] = useState(900);
   const [dragging, setDragging] = useState(false);
   useLayoutEffect(() => {
@@ -31,8 +35,10 @@ export const SplitView = ({
     };
   }, []);
   const maximum = Math.max(minimumNavigator, available - minimumThread - 6);
-  const resize = (value: number): void => {
-    setWidth(Math.max(minimumNavigator, Math.min(maximum, value)));
+  const resize = (value: number): number => {
+    const next = Math.max(minimumNavigator, Math.min(maximum, value));
+    setWidth(next);
+    return next;
   };
   return (
     <div
@@ -53,11 +59,15 @@ export const SplitView = ({
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
             event.preventDefault();
-            resize(width + (event.key === "ArrowLeft" ? -16 : 16));
+            const next = resize(
+              Math.min(width, maximum) + (event.key === "ArrowLeft" ? -16 : 16)
+            );
+            onResizeEnd?.(next);
           }
         }}
         onPointerCancel={() => {
           setDragging(false);
+          onResizeEnd?.(width);
         }}
         onPointerDown={(event) => {
           if (event.button !== 0) {
@@ -77,6 +87,7 @@ export const SplitView = ({
           if (dragging) {
             event.currentTarget.releasePointerCapture(event.pointerId);
             setDragging(false);
+            onResizeEnd?.(width);
           }
         }}
         role="separator"

@@ -5,20 +5,22 @@ body {
   display: flex;
   gap: 8px;
   align-items: center;
-  min-height: 52px;
-  padding: 12px 16px 12px 88px;
+  justify-content: flex-end;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--hl-border);
   background: var(--hl-bg-alt);
 }
-.toolbar h1 {
-  flex: 1;
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
+.toolbar .action {
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  line-height: 16px;
 }
-.toolbar .count {
-  color: var(--hl-warning);
-  font-family: var(--mischief-mono-font);
+.toolbar .action .lucide {
+  width: 14px;
+  height: 14px;
 }
 .navigator {
   height: 100%;
@@ -293,12 +295,6 @@ body {
   margin: 8px 0;
 }
 @media (max-width: 600px) {
-  .toolbar {
-    flex-wrap: wrap;
-  }
-  .toolbar h1 {
-    flex-basis: 100%;
-  }
   .detail {
     padding: 16px;
   }

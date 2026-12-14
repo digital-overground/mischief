@@ -82,7 +82,16 @@ describe("signed macOS app", () => {
       };
       await git("init", "-b", "main");
       await writeFile(path.join(workspace, "package.json"), "{}\n");
-      await git("add", "package.json");
+      await writeFile(path.join(workspace, ".gitignore"), "ignored-*.txt\n");
+      await Promise.all(
+        Array.from({ length: 30 }, async (_, index) => {
+          await writeFile(
+            path.join(workspace, `ignored-${index}.txt`),
+            "fixture\n"
+          );
+        })
+      );
+      await git("add", "package.json", ".gitignore");
       await git(
         "-c",
         "user.name=Smoke",

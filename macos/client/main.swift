@@ -155,13 +155,16 @@ private struct HostMessage: Decodable {
     let features: [String]?
 }
 
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
+    private let toolbarItems: [NSToolbarItem.Identifier] = [.flexibleSpace, .init("Attention")]
+    private let attentionLabel = NSTextField(labelWithString: "")
     private let backgroundSmoke = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--smoke-") }
     private let devClientAssets = ProcessInfo.processInfo.environment["MISCHIEF_CLIENT_ASSETS"].flatMap { path in
         path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath() : nil
     }
     private var clientAssets: URL { devClientAssets ?? Bundle.main.resourceURL! }
     private var clientPage: URL { clientAssets.appendingPathComponent("index.html") }
+    private lazy var themeCSS = (try? String(contentsOf: clientAssets.appendingPathComponent("theme.css"), encoding: .utf8)) ?? ""
     private var window: NSWindow?
     private var webView: WKWebView?
     private var host: FileHandle?
@@ -212,6 +215,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NSApp.terminate(nil) }
         }
         if arguments.contains("--smoke-close") {
+            guard let window, let webView else { fatalError("Diagnostic window did not open") }
+            precondition(window.toolbar?.items.map(\.itemIdentifier) == toolbarItems, "Native toolbar items are missing")
+            precondition(webView.convert(webView.bounds, to: nil).maxY <= window.contentLayoutRect.maxY, "Web content overlaps the native title bar")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 guard let window = self.window else { fatalError("Diagnostic window did not open") }
                 window.performClose(nil)
@@ -256,17 +262,43 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         } else {
             let config = WKWebViewConfiguration()
             config.userContentController.add(self, name: "diagnostic")
+            if !backgroundSmoke,
+               let saved = UserDefaults.standard.dictionary(forKey: "MischiefClientView"),
+               let data = try? JSONSerialization.data(withJSONObject: saved),
+               let json = String(data: data, encoding: .utf8) {
+                config.userContentController.addUserScript(WKUserScript(
+                    source: "window.savedMischiefView = \(json)",
+                    injectionTime: .atDocumentStart, forMainFrameOnly: true
+                ))
+            }
             let web = WKWebView(frame: .zero, configuration: config)
             web.navigationDelegate = self
             web.uiDelegate = self
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "Mischief"
-            window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
+            window.toolbarStyle = .unifiedCompact
+            window.toolbar = makeToolbar()
+            window.appearance = NSAppearance(named: .darkAqua)
             window.minSize = NSSize(width: 900, height: 600)
             window.isReleasedWhenClosed = false
             window.center()
-            window.contentView = web
+            if !backgroundSmoke {
+                window.setFrameAutosaveName("MischiefMain")
+            }
+            let content = NSView()
+            content.wantsLayer = true
+            content.layer?.backgroundColor = themeColor("bg-alt", fallback: .windowBackgroundColor).cgColor
+            window.contentView = content
+            web.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(web)
+            let visibleContent = window.contentLayoutGuide as! NSLayoutGuide
+            NSLayoutConstraint.activate([
+                web.topAnchor.constraint(equalTo: visibleContent.topAnchor),
+                web.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+                web.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                web.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            ])
             window.delegate = self
             self.window = window
             self.webView = web
@@ -274,6 +306,56 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             window.makeKeyAndOrderFront(nil)
         }
         if !backgroundSmoke { NSApp.activate(ignoringOtherApps: true) }
+    }
+
+    private func themeColor(_ name: String, fallback: NSColor) -> NSColor {
+        guard let declaration = themeCSS.split(separator: "\n").first(where: {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("--hl-\(name):")
+        }), let hex = declaration.split(separator: "#").last?.prefix(6),
+              let value = UInt32(hex, radix: 16) else { return fallback }
+        return NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255, green: CGFloat((value >> 8) & 255) / 255, blue: CGFloat(value & 255) / 255, alpha: 1)
+    }
+
+    private func makeToolbar() -> NSToolbar {
+        attentionLabel.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        attentionLabel.textColor = themeColor("warning", fallback: .systemOrange)
+        attentionLabel.stringValue = "\(badge) NEED ATTENTION"
+        let toolbar = NSToolbar(identifier: "MischiefToolbar")
+        toolbar.delegate = self
+        return toolbar
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard identifier.rawValue == "Attention" else { return nil }
+        let item = NSToolbarItem(itemIdentifier: identifier)
+        item.label = "Attention"
+        item.view = attentionLabel
+        return item
+    }
+
+    private func restartHost() {
+        guard host == nil, let installedHost else { return }
+        do {
+            try startBackgroundHost(installedHost)
+            startHost()
+        } catch {
+            permission = "Background Host failed: \(error.localizedDescription)"
+            updatePage()
+        }
+    }
+
+    private func addWorkspace() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.begin { response in
+            if response == .OK, let path = panel.url?.path {
+                self.send(["type": "command", "action": "addWorkspace", "path": path])
+            }
+        }
     }
 
     @objc private func reloadClient() {
@@ -370,26 +452,22 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             // Reconnect only the client so snapshots and pending interactions reach the mounted page.
             if let host { hostDisconnected(host) }
             if installedHost != nil { startHost() }
-        case "restart":
-            guard host == nil, let installedHost else { return }
-            do {
-                try startBackgroundHost(installedHost)
-                startHost()
-            } catch {
-                permission = "Background Host failed: \(error.localizedDescription)"
-                updatePage()
+        case "rememberClientView":
+            guard message.frameInfo.isMainFrame, !backgroundSmoke else { return }
+            var state: [String: Any] = [:]
+            if let threadId = body["threadId"] as? String, UUID(uuidString: threadId) != nil {
+                state["threadId"] = threadId
             }
+            if let width = body["navigatorWidth"] as? Double, (220...16_384).contains(width) {
+                state["navigatorWidth"] = width
+            }
+            UserDefaults.standard.set(state, forKey: "MischiefClientView")
+        case "restart":
+            restartHost()
         case "notify", "refresh":
             send(["type": "command", "action": action])
         case "addWorkspace":
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = false
-            panel.canChooseDirectories = true
-            panel.begin { response in
-                if response == .OK, let path = panel.url?.path {
-                    self.send(["type": "command", "action": "addWorkspace", "path": path])
-                }
-            }
+            addWorkspace()
         case "deactivateWorkspace":
             guard let path = body["path"] as? String, library?.workspaces?.contains(where: { $0.path == path }) == true else { return }
             send(["type": "command", "action": action, "path": path])
@@ -608,6 +686,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     }
 
     private func updatePage() {
+        attentionLabel.stringValue = "\(badge) NEED ATTENTION"
         guard let webView else { return }
         let state: [String: Any] = ["type": "state", "host": pid == nil ? "stopped" : "running", "pid": pid as Any? ?? NSNull(), "badge": badge, "view": view, "permission": permission]
         guard let data = try? JSONSerialization.data(withJSONObject: state), let json = String(data: data, encoding: .utf8) else { return }
@@ -640,7 +719,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         let probe = """
             window.libraryReady === true &&
             getComputedStyle(document.body).fontFamily.includes('IBM Plex Sans') &&
-            getComputedStyle(document.querySelector('.count')).fontFamily.includes('Lilex') &&
+            getComputedStyle(document.querySelector('#workspace-header-trigger')).fontFamily.includes('Lilex') &&
             document.fonts.check('13px "IBM Plex Sans"') &&
             document.fonts.check('11px "Lilex"')
             """

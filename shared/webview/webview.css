@@ -72,6 +72,37 @@ main {
   background: var(--vscode-editorWidget-background);
   box-shadow: 0 4px 16px var(--vscode-widget-shadow);
 }
+#project-setup-dialog {
+  height: min(560px, 80vh);
+}
+:is(#project-setup-dialog, #new-workspace-dialog)[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+.project-setup-content {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+@media (min-height: 580px) {
+  #project-setup-dialog .project-setup-content {
+    display: flex;
+    flex-direction: column;
+  }
+  #project-setup-dialog .project-setup-content > * {
+    flex: none;
+  }
+  #project-setup-dialog .project-setup-content > .project-setup-ignored {
+    min-height: 0;
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  #project-setup-dialog .project-setup-files {
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
 #settings-dialog::backdrop,
 #project-setup-dialog::backdrop,
 #new-workspace-dialog::backdrop {

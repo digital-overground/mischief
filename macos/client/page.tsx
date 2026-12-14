@@ -140,6 +140,7 @@ declare global {
     receiveDiagnostic: (message: unknown) => void;
     selectThread: (workspace: string, threadId: string) => void;
     pendingThreadId?: string;
+    savedMischiefView?: Record<string, unknown>;
     libraryReady?: boolean;
     pendingLibrary?: Library;
   }
@@ -150,6 +151,15 @@ const pending = new Map<string, PendingRequest>();
 let requestNumber = 0;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
+const clientView = (): Record<string, unknown> => {
+  const view: unknown = window.history.state;
+  if (isRecord(view)) {
+    return view;
+  }
+  return typeof view === "string"
+    ? { threadId: view }
+    : (window.savedMischiefView ?? {});
+};
 const transcriptPage = (value: unknown): TranscriptPage => {
   if (
     !isRecord(value) ||
@@ -169,6 +179,11 @@ const send = (action: string, values: Record<string, unknown> = {}): void => {
     type: "command",
     ...values,
   });
+};
+const rememberClientView = (changes: Record<string, unknown>): void => {
+  const view = { ...clientView(), ...changes };
+  window.history.replaceState(view, "");
+  send("rememberClientView", view);
 };
 const request = async <T,>(
   action: string,
@@ -508,11 +523,17 @@ const App = (): React.JSX.Element => {
   const [contextItems, setContextItems] = useState<string[]>([]);
   const [copyNotice, setCopyNotice] = useState(0);
   const [selected, setSelected] = useState<string | null>(() => {
-    const previous: unknown = window.history.state;
-    return typeof previous === "string" ? previous : null;
+    const { threadId } = clientView();
+    return typeof threadId === "string" ? threadId : null;
+  });
+  const [initialNavigatorWidth] = useState(() => {
+    const { navigatorWidth } = clientView();
+    return typeof navigatorWidth === "number" && Number.isFinite(navigatorWidth)
+      ? navigatorWidth
+      : undefined;
   });
   useLayoutEffect(() => {
-    window.history.replaceState(selected, "");
+    rememberClientView({ threadId: selected });
   }, [selected]);
   const [transcript, setTranscript] = useState<RenderedTranscriptItem[]>([]);
   const [visibleCount, setVisibleCount] = useState(100);
@@ -1041,13 +1062,6 @@ const App = (): React.JSX.Element => {
   return (
     <main>
       <header className="toolbar">
-        <h1>Mischief</h1>
-        <span
-          aria-label={`${library?.attention ?? 0} Threads needing attention`}
-          className="count"
-        >
-          {library?.attention ?? 0} need attention
-        </span>
         <button
           className="action"
           disabled={state?.host !== "running"}
@@ -1082,6 +1096,10 @@ const App = (): React.JSX.Element => {
         ) : null}
       </header>
       <SplitView
+        initialWidth={initialNavigatorWidth}
+        onResizeEnd={(navigatorWidth) => {
+          rememberClientView({ navigatorWidth });
+        }}
         navigator={
           <nav
             aria-label="Projects, Workspaces, and Threads"
