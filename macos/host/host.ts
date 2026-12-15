@@ -29,6 +29,7 @@ import {
 import { writeClient } from "./output.js";
 import { acquireHostOwnership, acquireProfileOwnership } from "./ownership.js";
 import {
+  activateDiscoveredWorkspace,
   activeProject,
   projectCreate,
   projectIssues,
@@ -311,6 +312,18 @@ const command = (
       respond(
         async () => await workspaceStatuses(process.env.MISCHIEF_PROFILE_DB)
       );
+      break;
+    }
+    case "workspaceActivateDiscovered": {
+      respond(async () => {
+        const profile = process.env.MISCHIEF_PROFILE_DB;
+        if (typeof candidate !== "string" || candidate.length > 4096) {
+          throw new TypeError("Invalid Workspace path");
+        }
+        await activateDiscoveredWorkspace(candidate, profile);
+        await refresh();
+        return true;
+      });
       break;
     }
     case "projectPreview": {
@@ -776,7 +789,7 @@ const startDaemon = async (): Promise<void> => {
           clients.add(client);
           writeClient(
             client,
-            `${JSON.stringify({ features: ["projects", "workspaceContext"], type: "hello", version: 1 })}\n`
+            `${JSON.stringify({ features: ["projects", "workspaceContext", "workspaceActivateDiscovered"], type: "hello", version: 1 })}\n`
           );
           writeClient(
             client,

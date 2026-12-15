@@ -1507,6 +1507,76 @@ describe("React webview", () => {
     await unmount();
   });
 
+  test("folds empty linked worktrees but shows Threads in unopened checkouts", async () => {
+    const unmount = await renderApp();
+    const projectRoot = "/repo";
+    const primary = {
+      ...workspaceSummary("repo", true),
+      branch: "dev",
+      projectRoot,
+    };
+    const linked = { ...workspaceSummary("review"), linked: true, projectRoot };
+    const empty = { ...workspaceSummary("empty"), linked: true, projectRoot };
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent<HostToWebviewMessage>("message", {
+          data: {
+            font: "Test Mono",
+            projects: {
+              navigation: {
+                current: { projectRoot, workspace: primary },
+                inventory: [primary, linked, empty],
+                workspaces: [primary],
+              },
+            },
+            threads: {
+              threads: [
+                threadSummary("review-thread", "Review Thread", linked.path),
+              ],
+            },
+            type: "state",
+          },
+        })
+      );
+    });
+    const project = document.querySelector(
+      "#navigator-list .workspace-project"
+    );
+    expect(project?.querySelector("h3")?.textContent?.trim()).toBe("repo");
+    expect(
+      [
+        ...(project?.querySelectorAll(
+          '[data-selected-workspace="true"] .workspace-open'
+        ) ?? []),
+      ].map((item) => item.textContent)
+    ).toStrictEqual(["devPrimary"]);
+    const folded = project?.querySelector("details");
+    expect({
+      name: folded?.querySelector(".workspace-open .name")?.textContent,
+      open: folded?.open,
+      summary: folded?.querySelector("summary")?.textContent,
+    }).toStrictEqual({
+      name: "empty",
+      open: false,
+      summary: "1 discovered worktree with no Threads",
+    });
+    const thread = project?.querySelector<HTMLButtonElement>(
+      ".thread-row .row-open"
+    );
+    expect(thread?.closest("details")).toBeNull();
+    if (thread?.textContent?.includes("Review Thread") !== true) {
+      throw new Error("Missing Review Thread");
+    }
+    act(() => {
+      thread?.click();
+    });
+    expect(postMessage).toHaveBeenLastCalledWith({
+      id: "review-thread",
+      type: "selectThread",
+    });
+    await unmount();
+  });
+
   test("shows one alphabetical Workspace list without Project grouping", async () => {
     const unmount = await renderApp();
     act(() => {

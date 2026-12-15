@@ -1303,11 +1303,17 @@ export class MischiefView implements vscode.WebviewViewProvider {
       const workspace = this.threads
         .snapshot()
         .threads.find((thread) => thread.id === data.id)?.workspace;
-      const current = this.projectsSnapshot.navigation.current?.workspace;
-      if (isNonEmpty(workspace) && workspace !== current?.path) {
-        await this.openWorkspace(workspace);
+      const { current, inventory, workspaces } =
+        this.projectsSnapshot.navigation;
+      if (
+        isNonEmpty(workspace) &&
+        (inventory ?? workspaces).some((item) => item.path === workspace)
+      ) {
+        await this.threads.select(data.id);
+        if (workspace !== current?.workspace.path) {
+          await this.openWorkspace(workspace);
+        }
       }
-      await this.threads.select(data.id);
       return true;
     }
     if (data.type === "removeThread" && typeof data.id === "string") {
@@ -1621,7 +1627,8 @@ export class MischiefView implements vscode.WebviewViewProvider {
   }
 
   private async openWorkspace(candidate: string): Promise<void> {
-    const workspace = this.projectsSnapshot.navigation.workspaces.find(
+    const { inventory, workspaces } = this.projectsSnapshot.navigation;
+    const workspace = (inventory ?? workspaces).find(
       (item) => item.path === candidate
     );
     if (!workspace || workspace.current) {
@@ -1637,7 +1644,8 @@ export class MischiefView implements vscode.WebviewViewProvider {
   }
 
   private async focusWorkspace(candidate: string): Promise<void> {
-    const workspace = this.projectsSnapshot.navigation.workspaces.find(
+    const { inventory, workspaces } = this.projectsSnapshot.navigation;
+    const workspace = (inventory ?? workspaces).find(
       (item) => item.path === candidate
     );
     if (!workspace) {
@@ -1860,10 +1868,9 @@ export class MischiefView implements vscode.WebviewViewProvider {
       .get<string>("fontFamily")
       ?.trim();
     const threads = this.threads.snapshot();
+    const { inventory, workspaces } = this.projectsSnapshot.navigation;
     const visible = new Set(
-      this.projectsSnapshot.navigation.workspaces.map(
-        (workspace) => workspace.path
-      )
+      (inventory ?? workspaces).map((workspace) => workspace.path)
     );
     const attentionCount = threads.threads.filter(
       (thread) => visible.has(thread.workspace) && thread.needsAttention

@@ -481,6 +481,35 @@ select:disabled {
     var(--vscode-editorWidget-background)
   );
 }
+.workspace-project {
+  padding-inline-start: 8px;
+}
+.workspace-project h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 4px 4px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.workspace-project h3 svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.workspace-primary {
+  width: fit-content;
+  padding: 0 4px;
+  border: 1px solid var(--hl-border);
+  border-radius: 4px;
+  color: var(--hl-fg-dim);
+  font-size: 10px;
+}
+.discovered-workspaces summary {
+  margin: 5px 8px;
+  color: var(--hl-fg-dim);
+  cursor: pointer;
+}
 .workspace-list .row:is(:hover, :focus-within) {
   background: color-mix(
     in srgb,
@@ -514,6 +543,10 @@ select:disabled {
 .thread-row > .row-open {
   padding-left: 18px;
 }
+.thread-label {
+  display: flex;
+  min-width: 0;
+}
 #navigator-list .thread-row.has-status > .row-open {
   padding-left: 0;
 }
@@ -525,7 +558,7 @@ select:disabled {
   );
   color: var(--vscode-menu-foreground, var(--vscode-foreground));
 }
-.workspace-list > .workspace-node > .workspace-row.closing {
+.workspace-list .workspace-node > .workspace-row.closing {
   background: var(
     --vscode-menu-background,
     var(--vscode-editorWidget-background)

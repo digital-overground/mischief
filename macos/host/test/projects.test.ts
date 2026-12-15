@@ -19,8 +19,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { getGitHubIssueRepository } from "../../../vscode-extension/src/projects/git.js";
 import { readWorkspaceSettings } from "../../../vscode-extension/src/workspace-settings.js";
 import { workspaceContextItems } from "../context.js";
-import { activateWorkspace, snapshot } from "../library.js";
 import {
+  activateWorkspace,
+  deactivateWorkspace,
+  snapshot,
+} from "../library.js";
+import {
+  activateDiscoveredWorkspace,
   activeProject,
   projectCreate,
   projectIssues,
@@ -168,6 +173,21 @@ describe("Host Project actions", () => {
       expect.arrayContaining([
         expect.objectContaining({ path: workspace, projectRoot: project }),
       ])
+    );
+    await deactivateWorkspace(project, profile);
+    const afterClose = await snapshot(profile);
+    expect(afterClose.workspaces).toMatchObject([{ path: workspace }]);
+    await expect(workspaceStatuses(profile)).resolves.toMatchObject([
+      { branch: "main", path: project, projectRoot: project },
+      { branch: "feature-one", path: workspace, projectRoot: project },
+    ]);
+    await expect(activateDiscoveredWorkspace(root, profile)).rejects.toThrow(
+      "not in a discovered Project"
+    );
+    await activateDiscoveredWorkspace(project, profile);
+    const reopened = await snapshot(profile);
+    expect(reopened.workspaces.map(({ path: folder }) => folder)).toContain(
+      project
     );
     await expect(
       projectCreate(project, "../../escape", "main", choice, profile)

@@ -170,6 +170,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     private var host: FileHandle?
     private var hostFeatures = Set<String>()
     private var hostAttempt = UUID()
+    private var hostConnecting = false
+    private var hostError: String?
     private var installedHost: URL?
     private var pid: Int?
     private var badge = 0
@@ -201,10 +203,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         }
         do {
             let installed = try installHost()
-            try startBackgroundHost(installed)
             installedHost = installed
+            try startBackgroundHost(installed)
         } catch {
-            permission = "Background Host failed: \(error.localizedDescription)"
+            hostError = "Background Host failed: \(error.localizedDescription)"
         }
         openWindow()
         let arguments = ProcessInfo.processInfo.arguments
@@ -339,12 +341,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     }
 
     private func restartHost() {
-        guard host == nil, let installedHost else { return }
+        guard host == nil, !hostConnecting else { return }
         do {
-            try startBackgroundHost(installedHost)
+            let installed = try installedHost ?? installHost()
+            installedHost = installed
+            try startBackgroundHost(installed)
             startHost()
         } catch {
-            permission = "Background Host failed: \(error.localizedDescription)"
+            hostError = "Background Host failed: \(error.localizedDescription)"
             updatePage()
         }
     }
@@ -453,7 +457,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         case "ready":
             // Reconnect only the client so snapshots and pending interactions reach the mounted page.
             if let host { hostDisconnected(host) }
-            if installedHost != nil { startHost() }
+            if installedHost != nil { startHost() } else { updatePage() }
         case "rememberClientView":
             guard message.frameInfo.isMainFrame, !backgroundSmoke else { return }
             var state: [String: Any] = [:]
@@ -466,6 +470,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             UserDefaults.standard.set(state, forKey: "MischiefClientView")
         case "restart":
             restartHost()
+        case "reconnect":
+            startHost()
         case "notify", "refresh":
             send(["type": "command", "action": action])
         case "addWorkspace":
@@ -487,6 +493,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             send(body)
         case "workspaceStatus":
             guard hostFeatures.contains("projects") else { unsupportedHostAction(body); return }
+            send(body)
+        case "workspaceActivateDiscovered":
+            guard hostFeatures.contains(action) else { unsupportedHostAction(body); return }
             send(body)
         case "agentInstall":
             guard let agentId = body["agentId"] as? String,
@@ -534,9 +543,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     }
 
     private func startHost() {
-        guard host == nil else { return }
+        guard host == nil, !hostConnecting else { return }
         let attempt = UUID()
         hostAttempt = attempt
+        hostConnecting = true
+        hostError = nil
         pid = nil
         let socketPath = ProcessInfo.processInfo.environment["MISCHIEF_HOST_SOCKET"] ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Mischief/host.sock").path
@@ -555,11 +566,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
                     return
                 }
                 guard let connection else {
-                    self.permission = "Background Host did not start"
+                    self.hostConnecting = false
+                    self.hostError = "Could not connect to the background Host."
                     self.updatePage()
                     return
                 }
                 self.attachHost(connection)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    guard let self, self.hostAttempt == attempt, self.hostConnecting else { return }
+                    self.hostError = "The background Host did not respond."
+                    self.hostDisconnected(connection)
+                }
             }
         }
         updatePage()
@@ -599,6 +616,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         try? connection.close()
         host = nil
         hostFeatures = []
+        hostConnecting = false
         pid = nil
         badge = 0
         NSApp.dockTile.badgeLabel = nil
@@ -612,6 +630,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         case "state":
             guard host != nil, let pid = message.pid, pid > 0, let badge = message.badge, badge >= 0,
                   let view = message.view, ["home", "diagnostic"].contains(view) else { return }
+            hostConnecting = false
+            hostError = nil
             self.pid = pid
             self.badge = badge
             self.view = view
@@ -638,8 +658,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             guard message.view == "diagnostic" else { return }
             requestNotification()
         case "error":
-            permission = message.message ?? "Background Host rejected the connection"
-            updatePage()
+            if pid == nil {
+                hostError = message.message ?? "Background Host rejected the connection."
+                updatePage()
+            }
         default: break
         }
     }
@@ -710,7 +732,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     private func updatePage() {
         attentionLabel.stringValue = "\(badge) NEED ATTENTION"
         guard let webView else { return }
-        let state: [String: Any] = ["type": "state", "host": pid == nil ? "stopped" : "running", "pid": pid as Any? ?? NSNull(), "badge": badge, "view": view, "permission": permission]
+        let status = hostConnecting ? "connecting" : (pid == nil ? "stopped" : "running")
+        let state: [String: Any] = ["type": "state", "host": status, "hostError": hostError as Any? ?? NSNull(), "pid": pid as Any? ?? NSNull(), "badge": badge, "view": view, "permission": permission]
         guard let data = try? JSONSerialization.data(withJSONObject: state), let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.receiveDiagnostic?.(\(json))", completionHandler: nil)
     }
@@ -741,7 +764,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         let probe = """
             window.libraryReady === true &&
             getComputedStyle(document.body).fontFamily.includes('IBM Plex Sans') &&
-            getComputedStyle(document.querySelector('#workspace-header-trigger')).fontFamily.includes('Lilex') &&
+            getComputedStyle(document.querySelector('#workspace-title')).fontFamily.includes('Lilex') &&
             document.fonts.check('13px "IBM Plex Sans"') &&
             document.fonts.check('11px "Lilex"')
             """

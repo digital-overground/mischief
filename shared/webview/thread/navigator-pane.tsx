@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { ReactNode } from "react";
 
 import { SvgIcon } from "../../icons/icon";
 import type { AgentId } from "../config-control";
@@ -24,10 +25,12 @@ export interface NavigatorWorkspace {
   ahead: number;
   behind: number;
   current: boolean;
+  projectRoot?: string;
 }
 export interface NavigatorProjects {
   navigation: {
     workspaces: NavigatorWorkspace[];
+    inventory?: NavigatorWorkspace[];
     current?: { workspace: NavigatorWorkspace; projectRoot?: string };
   };
 }
@@ -138,8 +141,16 @@ const menuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
   }
   event.preventDefault();
   const items = [
-    ...event.currentTarget.querySelectorAll<HTMLButtonElement>("button"),
-  ];
+    ...event.currentTarget.querySelectorAll<HTMLElement>("button, summary"),
+  ].filter(
+    (item) =>
+      !item.matches(":disabled") &&
+      (item.tagName === "SUMMARY" ||
+        item.closest("details:not([open])") === null)
+  );
+  if (items.length === 0) {
+    return;
+  }
   const index = items.findIndex((item) =>
     item.contains(document.activeElement)
   );
@@ -245,6 +256,7 @@ const WorkspaceNode = ({
   onToggle,
   projectRoot,
   selectedId,
+  selectedWorkspace,
   showHistory,
   threads,
   workspace,
@@ -259,11 +271,17 @@ const WorkspaceNode = ({
   onToggle: () => void;
   projectRoot?: string;
   selectedId?: string | null;
+  selectedWorkspace: boolean;
   threads: NavigatorThread[];
   workspace: NavigatorWorkspace;
 }): React.JSX.Element => {
   const dispatch = useContext(NavigatorActions);
   const [closing, setClosing] = useState(false);
+  useEffect(() => {
+    if (!workspace.current) {
+      setClosing(false);
+    }
+  }, [workspace.current]);
   const nodeRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ left: number; top: number } | null>(null);
   useEffect(() => {
@@ -328,6 +346,7 @@ const WorkspaceNode = ({
     <div
       ref={nodeRef}
       className={`workspace-node${workspace.current ? " current" : ""}${closing ? " closing" : ""}`}
+      data-selected-workspace={selectedWorkspace || undefined}
     >
       <div
         aria-busy={closing}
@@ -376,9 +395,15 @@ const WorkspaceNode = ({
         >
           <span className="workspace-label">
             <span className="name" title={workspace.name}>
-              {workspace.name}
+              {workspace.projectRoot === workspace.path
+                ? (workspace.branch ?? "Detached HEAD")
+                : workspace.name}
             </span>
-            {isNonEmpty(workspace.branch) ? (
+            {workspace.projectRoot === workspace.path ? (
+              <span className="workspace-primary">Primary</span>
+            ) : null}
+            {workspace.projectRoot !== workspace.path &&
+            isNonEmpty(workspace.branch) ? (
               <span className="workspace-branch" title={workspace.branch}>
                 <SvgIcon className="workspace-branch-icon" kind="gitBranch" />
                 {workspace.branch}
@@ -442,7 +467,7 @@ const WorkspaceNode = ({
           workspacePath={workspace.path}
         />
       ) : null}
-      {(workspace.current || flyout) && expanded ? (
+      {expanded ? (
         <div className="workspace-threads">
           {threads.map((thread) => (
             <div
@@ -461,8 +486,13 @@ const WorkspaceNode = ({
                   onNavigate?.();
                 }}
               >
-                <span className="name" title={thread.name}>
-                  {thread.name}
+                <span className="thread-label">
+                  <span className="name" title={thread.name}>
+                    {thread.name}
+                  </span>
+                  <span className="thread-state" hidden>
+                    {indicatorLabel(thread.indicator)}
+                  </span>
                 </span>
                 <span className="meta thread-activity">
                   {compactTime(thread.updatedAt, now)}
@@ -502,12 +532,77 @@ const WorkspaceNode = ({
   );
 };
 
+const folderName = (path: string): string =>
+  path.split(/[/\\]/u).at(-1) ?? path;
+
+const WorkspaceInventory = ({
+  currentPath,
+  rows,
+  threads,
+  render,
+}: {
+  currentPath?: string;
+  rows: NavigatorWorkspace[];
+  threads: NavigatorThread[];
+  render: (workspace: NavigatorWorkspace) => React.JSX.Element;
+}): React.JSX.Element => {
+  const projects = new Map<string, NavigatorWorkspace[]>();
+  const standalone: NavigatorWorkspace[] = [];
+  for (const workspace of rows) {
+    if (workspace.projectRoot === undefined) {
+      standalone.push(workspace);
+      continue;
+    }
+    const group = projects.get(workspace.projectRoot) ?? [];
+    group.push(workspace);
+    projects.set(workspace.projectRoot, group);
+  }
+  const threaded = new Set(threads.map(({ workspace }) => workspace));
+  return (
+    <>
+      {[...projects]
+        .toSorted(([a], [b]) => folderName(a).localeCompare(folderName(b)))
+        .map(([root, workspaces]) => {
+          const visible = workspaces.filter(
+            (workspace) =>
+              !workspace.linked ||
+              workspace.path === currentPath ||
+              threaded.has(workspace.path)
+          );
+          const folded = workspaces.filter(
+            (workspace) => !visible.includes(workspace)
+          );
+          return (
+            <section className="workspace-project" key={root}>
+              <h3 title={root}>
+                <SvgIcon kind="folderGit2" /> {folderName(root)}
+              </h3>
+              {visible.map(render)}
+              {folded.length > 0 ? (
+                <details className="discovered-workspaces">
+                  <summary>
+                    {folded.length} discovered worktree
+                    {folded.length === 1 ? "" : "s"} with no Threads
+                  </summary>
+                  {folded.map(render)}
+                </details>
+              ) : null}
+            </section>
+          );
+        })}
+      {standalone.map(render)}
+    </>
+  );
+};
+
 const WorkspaceList = ({
   agentIcons,
   parentMenuOpen,
   emptyMessage,
   expanded,
   flyout,
+  grouped = false,
+  currentPath,
   workspaces,
   now,
   onNavigate,
@@ -528,59 +623,82 @@ const WorkspaceList = ({
   emptyMessage: string;
   expanded: boolean;
   flyout: boolean;
+  grouped?: boolean;
+  currentPath?: string;
   workspaces: NavigatorWorkspace[];
   now: number;
   onNavigate?: () => void;
   onToggle: () => void;
   projectRoot?: string;
   threads: NavigatorThreads;
-}): React.JSX.Element => (
-  <div
-    className="content workspace-list"
-    id={flyout ? "navigator-flyout-list" : "navigator-list"}
-  >
-    {workspaces.map((workspace) => (
-      <WorkspaceNode
-        agentIcons={agentIcons}
-        parentMenuOpen={parentMenuOpen}
-        expanded={
-          showAll === true
-            ? collapsedPaths?.includes(workspace.path) !== true
-            : flyout || (workspace.current && expanded)
-        }
-        flyout={flyout}
-        key={workspace.path}
-        now={now}
-        onNavigate={onNavigate}
-        onToggle={
-          showAll === true
-            ? () => {
-                onToggleWorkspace?.(workspace.path);
-              }
-            : onToggle
-        }
-        projectRoot={workspace.current ? projectRoot : undefined}
-        selectedId={threads.selected?.id}
-        showHistory={showHistory}
-        threads={threads.threads.filter(
-          (thread) => thread.workspace === workspace.path
-        )}
-        workspace={workspace}
-      />
-    ))}
-    {workspaces.length > 0 ? null : <div className="empty">{emptyMessage}</div>}
-  </div>
-);
+}): React.JSX.Element => {
+  const render = (workspace: NavigatorWorkspace): React.JSX.Element => (
+    <WorkspaceNode
+      agentIcons={agentIcons}
+      parentMenuOpen={parentMenuOpen}
+      expanded={
+        showAll === true
+          ? collapsedPaths?.includes(workspace.path) !== true
+          : flyout || (workspace.current ? expanded : grouped)
+      }
+      flyout={flyout}
+      key={workspace.path}
+      now={now}
+      onNavigate={onNavigate}
+      onToggle={
+        showAll === true
+          ? () => {
+              onToggleWorkspace?.(workspace.path);
+            }
+          : onToggle
+      }
+      projectRoot={
+        workspace.current
+          ? (workspace.projectRoot ?? (grouped ? undefined : projectRoot))
+          : undefined
+      }
+      selectedId={threads.selected?.id}
+      selectedWorkspace={workspace.path === currentPath}
+      showHistory={showHistory}
+      threads={threads.threads.filter(
+        (thread) => thread.workspace === workspace.path
+      )}
+      workspace={workspace}
+    />
+  );
+  return (
+    <div
+      className="content workspace-list"
+      id={flyout ? "navigator-flyout-list" : "navigator-list"}
+    >
+      {grouped ? (
+        <WorkspaceInventory
+          currentPath={currentPath}
+          rows={workspaces}
+          threads={threads.threads}
+          render={render}
+        />
+      ) : (
+        workspaces.map(render)
+      )}
+      {workspaces.length > 0 ? null : (
+        <div className="empty">{emptyMessage}</div>
+      )}
+    </div>
+  );
+};
 
+// oxlint-disable-next-line complexity -- the Projects header and flyout share navigation state.
 const NavigatorPaneView = ({
   agentIcons,
   collapseAll,
   expandAllRequest,
+  headerActions,
   onDismissProjectsMenu,
   onExpand,
   onToggleProjectsMenu,
   projects,
-  projectsMenuOpen,
+  projectsMenuOpen = false,
   showAll = false,
   showHistory = true,
   threads,
@@ -590,11 +708,12 @@ const NavigatorPaneView = ({
   showHistory?: boolean;
   collapseAll: boolean;
   expandAllRequest: number;
-  onDismissProjectsMenu: () => void;
-  onExpand: () => void;
-  onToggleProjectsMenu: () => void;
+  headerActions?: ReactNode;
+  onDismissProjectsMenu?: () => void;
+  onExpand?: () => void;
+  onToggleProjectsMenu?: () => void;
   projects: NavigatorProjects;
-  projectsMenuOpen: boolean;
+  projectsMenuOpen?: boolean;
   threads: NavigatorThreads;
 }): React.JSX.Element => {
   const dispatch = useContext(NavigatorActions);
@@ -605,11 +724,13 @@ const NavigatorPaneView = ({
   const [now, setNow] = useState(Date.now());
   const previousCurrent = useRef<string | null>(null);
   const previousExpandAllRequest = useRef(expandAllRequest);
-  const { current, workspaces } = projects.navigation;
+  const { current, inventory, workspaces } = projects.navigation;
   const currentPath = current?.workspace.path;
   const currentProjectRoot = current?.projectRoot;
   let visibleWorkspaces: NavigatorWorkspace[] = [];
-  if (showAll) {
+  if (inventory !== undefined) {
+    visibleWorkspaces = inventory;
+  } else if (showAll) {
     visibleWorkspaces = workspaces;
   } else if (current) {
     visibleWorkspaces = [current.workspace];
@@ -678,7 +799,7 @@ const NavigatorPaneView = ({
     const dismissOutside = (event: MouseEvent): void => {
       if (
         event.target instanceof Element &&
-        event.target.closest("#workspace-header button") !== null
+        event.target.closest("#workspace-header-trigger") !== null
       ) {
         return;
       }
@@ -687,12 +808,12 @@ const NavigatorPaneView = ({
         event.target instanceof Node &&
         projectsMenuRef.current?.contains(event.target) === false
       ) {
-        onDismissProjectsMenu();
+        onDismissProjectsMenu?.();
       }
     };
     const escape = (event: KeyboardEvent): void => {
       if (projectsMenuOpen && event.key === "Escape") {
-        onDismissProjectsMenu();
+        onDismissProjectsMenu?.();
       }
     };
     document.addEventListener("click", dismissOutside, true);
@@ -709,53 +830,64 @@ const NavigatorPaneView = ({
       setExpanded(false);
       return;
     }
-    onExpand();
+    onExpand?.();
     setExpanded(true);
   };
   return (
     <section id="navigator">
       <header id="workspace-header">
-        <button
-          id="workspace-header-trigger"
-          type="button"
-          title="Browse Workspaces and Threads"
-          aria-label="Browse Workspaces and Threads"
-          aria-controls="navigator-flyout-list"
-          aria-expanded={projectsMenuOpen}
-          aria-haspopup="dialog"
-          onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            setMenuPosition({
-              left:
-                event.detail === 0 ? rect.left + rect.width / 2 : event.clientX,
-              top: event.detail === 0 ? rect.bottom : event.clientY,
-            });
-            onToggleProjectsMenu();
-          }}
-        >
-          <span id="workspace-title">Workspaces</span>
-          {needsAttention ? (
-            <span
-              className={`thread-status ${pendingQuestion ? "waiting" : "needs-attention"} workspace-attention-indicator`}
-              title={attentionLabel}
-              role="img"
-              aria-label={attentionLabel}
-            >
-              {pendingQuestion ? (
-                <SvgIcon
-                  className="thread-status-question"
-                  kind="messageCircleQuestionMark"
-                />
-              ) : null}
+        {showAll ? (
+          <span id="workspace-title">
+            {inventory === undefined ? "Workspaces" : "Projects"}
+          </span>
+        ) : (
+          <button
+            id="workspace-header-trigger"
+            type="button"
+            title="Browse Workspaces and Threads"
+            aria-label="Browse Workspaces and Threads"
+            aria-controls="navigator-flyout-list"
+            aria-expanded={projectsMenuOpen}
+            aria-haspopup="dialog"
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenuPosition({
+                left:
+                  event.detail === 0
+                    ? rect.left + rect.width / 2
+                    : event.clientX,
+                top: event.detail === 0 ? rect.bottom : event.clientY,
+              });
+              onToggleProjectsMenu?.();
+            }}
+          >
+            <span id="workspace-title">
+              {inventory === undefined ? "Workspaces" : "Projects"}
             </span>
-          ) : null}
-          <SvgIcon
-            className="thread-action-icon workspace-header-more"
-            kind="moreVertical"
-          />
-        </button>
+            {needsAttention ? (
+              <span
+                className={`thread-status ${pendingQuestion ? "waiting" : "needs-attention"} workspace-attention-indicator`}
+                title={attentionLabel}
+                role="img"
+                aria-label={attentionLabel}
+              >
+                {pendingQuestion ? (
+                  <SvgIcon
+                    className="thread-status-question"
+                    kind="messageCircleQuestionMark"
+                  />
+                ) : null}
+              </span>
+            ) : null}
+            <SvgIcon
+              className="thread-action-icon workspace-header-more"
+              kind="moreVertical"
+            />
+          </button>
+        )}
+        {headerActions}
       </header>
-      {projectsMenuOpen ? (
+      {!showAll && projectsMenuOpen ? (
         <div
           ref={projectsMenuRef}
           className="workspace-menu projects-menu"
@@ -778,7 +910,7 @@ const NavigatorPaneView = ({
               type="button"
               onClick={() => {
                 dispatch({ type: "addWorkspace" });
-                onDismissProjectsMenu();
+                onDismissProjectsMenu?.();
               }}
             >
               <SvgIcon kind="plus" /> Add Workspace…
@@ -787,7 +919,7 @@ const NavigatorPaneView = ({
               type="button"
               onClick={() => {
                 dispatch({ type: "refresh" });
-                onDismissProjectsMenu();
+                onDismissProjectsMenu?.();
               }}
             >
               <SvgIcon kind="history" /> Refresh
@@ -800,7 +932,9 @@ const NavigatorPaneView = ({
             emptyMessage="No active Workspaces. Add one with ＋."
             expanded={expanded}
             flyout
-            workspaces={workspaces}
+            grouped={inventory !== undefined}
+            currentPath={currentPath}
+            workspaces={inventory ?? workspaces}
             now={now}
             onNavigate={onDismissProjectsMenu}
             onToggle={toggleCurrentWorkspace}
@@ -824,7 +958,13 @@ const NavigatorPaneView = ({
         }
         expanded={expanded}
         flyout={false}
-        workspaces={visibleWorkspaces}
+        grouped={inventory !== undefined}
+        currentPath={currentPath}
+        workspaces={
+          collapseAll && !showAll && current
+            ? [current.workspace]
+            : visibleWorkspaces
+        }
         now={now}
         onToggle={toggleCurrentWorkspace}
         projectRoot={currentProjectRoot}

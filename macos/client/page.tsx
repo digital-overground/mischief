@@ -88,6 +88,7 @@ interface Workspace {
 }
 interface GitStatus {
   path: string;
+  projectRoot?: string;
   branch?: string;
   linked: boolean;
   changes: number;
@@ -101,7 +102,8 @@ interface Library {
 }
 interface State {
   badge: number;
-  host: "running" | "stopped";
+  host: "connecting" | "running" | "stopped";
+  hostError?: string | null;
   permission: string;
   pid: number | null;
   type: "state";
@@ -220,6 +222,7 @@ interface AgentStatus {
 const isGitStatus = (value: unknown): value is GitStatus =>
   isRecord(value) &&
   typeof value.path === "string" &&
+  (value.projectRoot === undefined || typeof value.projectRoot === "string") &&
   (value.branch === undefined || typeof value.branch === "string") &&
   typeof value.linked === "boolean" &&
   typeof value.changes === "number" &&
@@ -266,7 +269,12 @@ const isLibrary = (value: unknown): value is Library =>
 const isState = (value: unknown): value is State =>
   isRecord(value) &&
   value.type === "state" &&
-  (value.host === "running" || value.host === "stopped") &&
+  (value.host === "connecting" ||
+    value.host === "running" ||
+    value.host === "stopped") &&
+  (value.hostError === undefined ||
+    value.hostError === null ||
+    typeof value.hostError === "string") &&
   (value.pid === null || typeof value.pid === "number") &&
   typeof value.badge === "number" &&
   (value.view === "home" || value.view === "diagnostic") &&
@@ -487,15 +495,75 @@ const Composer = ({
   />
 );
 
+const HostRecovery = ({
+  connecting,
+  error,
+}: {
+  connecting: boolean;
+  error?: string | null;
+}): React.JSX.Element => {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+    };
+  }, []);
+  return (
+    <dialog
+      aria-describedby="host-recovery-description"
+      aria-labelledby="host-recovery-title"
+      className="host-connection-message host-recovery"
+      onCancel={(event) => {
+        event.preventDefault();
+      }}
+      ref={ref}
+    >
+      <h2 id="host-recovery-title">Mischief Host unavailable</h2>
+      <p aria-live="polite" id="host-recovery-description">
+        {connecting
+          ? "Connecting to Mischief Host…"
+          : "Mischief needs the Host to open Projects and Threads."}
+      </p>
+      {typeof error === "string" && error.length > 0 ? (
+        <code role="status">{error}</code>
+      ) : null}
+      <div className="host-recovery-actions">
+        <button
+          className="action"
+          disabled={connecting}
+          onClick={() => {
+            send("reconnect");
+          }}
+          type="button"
+        >
+          Reconnect
+        </button>
+        <button
+          className="action primary"
+          disabled={connecting}
+          onClick={() => {
+            send("restart");
+          }}
+          type="button"
+        >
+          Restart Host
+        </button>
+      </div>
+    </dialog>
+  );
+};
+
 // oxlint-disable-next-line complexity -- this companion screen coordinates Host snapshots, transcript streaming, and controls.
 const App = (): React.JSX.Element => {
   const [state, setState] = useState<State | null>(null);
+  const hostReady = state?.host === "running";
   const [library, setLibrary] = useState<Library | null>(null);
   const [projectsSupported, setProjectsSupported] = useState(false);
   const [workspaceStatus, setWorkspaceStatus] = useState<
     Record<string, GitStatus>
   >({});
-  const [projectsMenuOpen, setProjectsMenuOpen] = useState(false);
   const [newThreadWorkspace, setNewThreadWorkspace] = useState<string | null>(
     null
   );
@@ -737,10 +805,10 @@ const App = (): React.JSX.Element => {
       });
   };
   useEffect(() => {
-    if (library?.workspaces !== undefined && projectsSupported) {
+    if (hostReady && library?.workspaces !== undefined && projectsSupported) {
       refreshWorkspaceStatus();
     }
-  }, [library?.workspaces, projectsSupported]);
+  }, [hostReady, library?.workspaces, projectsSupported]);
   const selectedWorkspace = workspaces.find((workspace) =>
     workspace.threads.some((thread) => thread.id === selected)
   );
@@ -761,7 +829,7 @@ const App = (): React.JSX.Element => {
     prepend.current = null;
     setNotice("");
     const threadId =
-      selectedThread?.owner === "host" ? selectedThread.id : null;
+      hostReady && selectedThread?.owner === "host" ? selectedThread.id : null;
     loadingThread.current = threadId;
     if (threadId !== null) {
       void request<Thread>("threadLoad", { threadId })
@@ -788,7 +856,7 @@ const App = (): React.JSX.Element => {
     return () => {
       cancelled = true;
     };
-  }, [selectedThread?.id, selectedThread?.owner]);
+  }, [hostReady, selectedThread?.id, selectedThread?.owner]);
 
   const loadOlder = async (): Promise<void> => {
     const threadId = selectedRef.current;
@@ -978,33 +1046,78 @@ const App = (): React.JSX.Element => {
       path: workspace.path,
     })
   );
-  const navigatorThreads: NavigatorThread[] = workspaces.flatMap((workspace) =>
-    workspace.threads.map((thread) => ({
-      agentId: thread.agentId,
-      closeDisabled: thread.status === "running" || thread.status === "waiting",
-      id: thread.id,
-      indicator:
-        thread.status === "running"
-          ? ("active" as const)
-          : thread.status === "waiting" || thread.status === "error"
-            ? thread.status
-            : thread.unread
-              ? ("completed" as const)
-              : ("idle" as const),
-      name: thread.name,
-      needsAttention:
-        thread.unread ||
-        thread.status === "waiting" ||
-        thread.status === "error",
-      updatedAt: thread.updatedAt,
-      workspace: workspace.path,
-    }))
+  const activePaths = new Set(navigationWorkspaces.map(({ path }) => path));
+  const activeRoots = new Set(workspaces.map(({ projectRoot }) => projectRoot));
+  const gitInventory: NavigatorWorkspace[] = Object.values(
+    workspaceStatus
+  ).flatMap((item) =>
+    item.projectRoot === undefined || !activeRoots.has(item.projectRoot)
+      ? []
+      : [
+          {
+            ...item,
+            current: activePaths.has(item.path),
+            name: item.path.split("/").at(-1) ?? item.path,
+          },
+        ]
   );
+  const gitPaths = new Set(gitInventory.map(({ path }) => path));
+  const inventory = [
+    ...gitInventory,
+    ...navigationWorkspaces.filter(({ path }) => !gitPaths.has(path)),
+  ];
+  const navigatorThreads: NavigatorThread[] = hostThreads.flatMap((thread) =>
+    thread.workspace !== undefined
+      ? [
+          {
+            agentId: thread.agentId,
+            closeDisabled:
+              thread.status === "running" || thread.status === "waiting",
+            id: thread.id,
+            indicator:
+              thread.status === "running"
+                ? ("active" as const)
+                : thread.status === "waiting" || thread.status === "error"
+                  ? thread.status
+                  : thread.unread
+                    ? ("completed" as const)
+                    : ("idle" as const),
+            name: thread.name,
+            needsAttention:
+              thread.unread ||
+              thread.status === "waiting" ||
+              thread.status === "error",
+            updatedAt: thread.updatedAt,
+            workspace: thread.workspace,
+          },
+        ]
+      : []
+  );
+  const openDiscovered = (path: string, threadId?: string): void => {
+    void request("workspaceActivateDiscovered", { path })
+      .then(() => {
+        if (threadId === undefined) {
+          send("openWorkspace", { path });
+        } else {
+          setSelected(threadId);
+        }
+      })
+      .catch((error: unknown) => {
+        setNotice(error instanceof Error ? error.message : String(error));
+      });
+  };
   const currentWorkspaceRecord = selectedWorkspace ?? workspaces[0];
   // oxlint-disable-next-line complexity -- one navigator intent dispatcher handles the shared controls.
   const navigatorAction = (action: NavigatorAction): void => {
     if (action.type === "selectThread") {
-      setSelected(action.id);
+      const path = navigatorThreads.find(
+        ({ id }) => id === action.id
+      )?.workspace;
+      if (path !== undefined && gitPaths.has(path) && !activePaths.has(path)) {
+        openDiscovered(path, action.id);
+      } else if (path !== undefined && activePaths.has(path)) {
+        setSelected(action.id);
+      }
     } else if (action.type === "removeThread") {
       const thread = workspaces
         .flatMap((workspace) => workspace.threads)
@@ -1020,7 +1133,12 @@ const App = (): React.JSX.Element => {
           ?.threads[0]?.id ?? null
       );
     } else if (action.type === "openWorkspace") {
-      send("openWorkspace", { path: action.path });
+      const { path } = action;
+      if (gitPaths.has(path) && !activePaths.has(path)) {
+        openDiscovered(path);
+      } else if (activePaths.has(path)) {
+        send("openWorkspace", { path });
+      }
     } else if (action.type === "addWorkspace" || action.type === "refresh") {
       send(action.type);
       if (action.type === "refresh") {
@@ -1059,42 +1177,37 @@ const App = (): React.JSX.Element => {
           thread.sessionId === entry.sessionId
       )
   );
+  const workspaceActions = (
+    <div className="workspace-actions">
+      <button
+        aria-label="Refresh"
+        className="action"
+        disabled={state?.host !== "running"}
+        onClick={() => {
+          send("refresh");
+          refreshWorkspaceStatus();
+        }}
+        title="Refresh"
+        type="button"
+      >
+        <SvgIcon kind="history" />
+      </button>
+      <button
+        aria-label="Add Project"
+        className="action primary"
+        disabled={state?.host !== "running"}
+        onClick={() => {
+          send("addWorkspace");
+        }}
+        title="Add Project"
+        type="button"
+      >
+        <SvgIcon kind="plus" />
+      </button>
+    </div>
+  );
   return (
     <main>
-      <header className="toolbar">
-        <button
-          className="action"
-          disabled={state?.host !== "running"}
-          onClick={() => {
-            send("refresh");
-            refreshWorkspaceStatus();
-          }}
-          type="button"
-        >
-          <SvgIcon kind="history" /> Refresh
-        </button>
-        <button
-          className="action primary"
-          disabled={state?.host !== "running"}
-          onClick={() => {
-            send("addWorkspace");
-          }}
-          type="button"
-        >
-          <SvgIcon kind="plus" /> Add Workspace…
-        </button>
-        {state?.host === "stopped" ? (
-          <button
-            className="action"
-            onClick={() => {
-              send("restart");
-            }}
-            type="button"
-          >
-            <SvgIcon kind="history" /> Restart Host
-          </button>
-        ) : null}
-      </header>
       <SplitView
         initialWidth={initialNavigatorWidth}
         onResizeEnd={(navigatorWidth) => {
@@ -1108,16 +1221,8 @@ const App = (): React.JSX.Element => {
             <NavigatorPane
               collapseAll={false}
               expandAllRequest={0}
+              headerActions={workspaceActions}
               onAction={navigatorAction}
-              onDismissProjectsMenu={() => {
-                setProjectsMenuOpen(false);
-              }}
-              onExpand={() => {
-                setProjectsMenuOpen(false);
-              }}
-              onToggleProjectsMenu={() => {
-                setProjectsMenuOpen((open) => !open);
-              }}
               projects={{
                 navigation: {
                   current:
@@ -1132,10 +1237,10 @@ const App = (): React.JSX.Element => {
                             : {}),
                         }
                       : undefined,
+                  inventory,
                   workspaces: navigationWorkspaces,
                 },
               }}
-              projectsMenuOpen={projectsMenuOpen}
               showAll
               showHistory
               threads={{
@@ -1710,6 +1815,12 @@ const App = (): React.JSX.Element => {
           </section>
         </div>
       ) : null}
+      {hostReady ? null : (
+        <HostRecovery
+          connecting={state?.host !== "stopped"}
+          error={state?.hostError}
+        />
+      )}
     </main>
   );
 };

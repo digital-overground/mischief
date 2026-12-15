@@ -60,17 +60,29 @@ export const workspaceStatuses = async (profile?: string) => {
     ),
   ];
   const projects = await Promise.all(
-    roots.map(async (root) => await discoverGitProject(root))
+    roots.map(async (root) => {
+      const project = await discoverGitProject(root);
+      return project?.root === root ? project : undefined;
+    })
   );
-  return library.workspaces.flatMap((workspace) => {
-    const project = projects.find(
-      (candidate) => candidate?.root === workspace.projectRoot
-    );
-    const status = project?.workspaces.find(
-      (item) => item.path === workspace.path
-    );
-    return status === undefined ? [] : [{ ...status, path: workspace.path }];
-  });
+  return projects.flatMap(
+    (project) =>
+      project?.workspaces.map((workspace) => ({
+        ...workspace,
+        projectRoot: project.root,
+      })) ?? []
+  );
+};
+
+export const activateDiscoveredWorkspace = async (
+  candidate: string,
+  profile?: string
+): Promise<void> => {
+  const inventory = await workspaceStatuses(profile);
+  if (!inventory.some((workspace) => workspace.path === candidate)) {
+    throw new TypeError("Workspace is not in a discovered Project");
+  }
+  await activateWorkspace(candidate, profile);
 };
 
 export const projectPreview = async (root: string) => {

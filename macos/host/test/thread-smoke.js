@@ -203,9 +203,11 @@ await waitFor(
   "Agent chooser did not dismiss"
 );
 const toolbarRefresh = document.querySelector(
-  ".toolbar button.action:not(.primary)"
+  '#workspace-header button[aria-label="Refresh"]'
 );
-const toolbarAdd = document.querySelector(".toolbar button.action.primary");
+const toolbarAdd = document.querySelector(
+  '#workspace-header button[aria-label="Add Project"]'
+);
 if (
   !(toolbarRefresh instanceof HTMLButtonElement) ||
   !(toolbarAdd instanceof HTMLButtonElement)
@@ -213,11 +215,13 @@ if (
   throw new Error("Themed workspace buttons are missing");
 }
 check(
-  toolbarRefresh.textContent.includes("Refresh") &&
-    toolbarAdd.textContent.includes("Add Workspace") &&
+  toolbarRefresh.textContent.trim() === "" &&
+    toolbarAdd.textContent.trim() === "" &&
+    toolbarRefresh.title === "Refresh" &&
+    toolbarAdd.title === "Add Project" &&
     toolbarRefresh.querySelector("svg") !== null &&
     toolbarAdd.querySelector("svg") !== null,
-  "Workspace toolbar does not use the original labeled icon buttons"
+  "Projects toolbar must use icon-only buttons with tooltips"
 );
 for (const button of [toolbarRefresh, toolbarAdd]) {
   const icon = button.querySelector("svg")?.getBoundingClientRect();
@@ -234,62 +238,11 @@ for (const button of [toolbarRefresh, toolbarAdd]) {
 }
 toolbarRefresh.click();
 // shortcut: NSOpenPanel cannot display in a background smoke app; check its native picker in a foreground manual pass.
-const workspaceMenu = document.querySelector("#workspace-header-trigger");
-if (!(workspaceMenu instanceof HTMLButtonElement)) {
-  throw new Error("Workspace menu trigger missing");
-}
-const triggerRect = workspaceMenu.getBoundingClientRect();
-workspaceMenu.dispatchEvent(
-  new MouseEvent("click", {
-    bubbles: true,
-    clientX: triggerRect.right - 12,
-    clientY: triggerRect.top + triggerRect.height / 2,
-  })
-);
-await waitFor(
-  () => document.querySelector("#navigator-flyout-list") !== null,
-  "Workspace flyout did not open"
-);
-const flyout = document.querySelector(".projects-menu");
-const navigator = document.querySelector(".thread-split-navigator");
-const addWorkspace = flyout?.querySelector(".projects-menu-actions button");
 check(
-  flyout instanceof HTMLElement &&
-    navigator instanceof HTMLElement &&
-    addWorkspace instanceof HTMLButtonElement &&
-    flyout.getBoundingClientRect().right <=
-      navigator.getBoundingClientRect().right &&
-    flyout.contains(
-      document.elementFromPoint(
-        addWorkspace.getBoundingClientRect().left + 12,
-        addWorkspace.getBoundingClientRect().top + 12
-      )
-    ),
-  "Workspace menu is clipped when its three-dot button is clicked"
+  document.querySelector("#workspace-header-trigger") === null,
+  "The macOS Workspaces header still has the redundant browse menu"
 );
-const refresh = [
-  ...document.querySelectorAll(".projects-menu-actions button"),
-].find((button) => button.textContent?.includes("Refresh"));
-if (!(refresh instanceof HTMLButtonElement)) {
-  throw new Error("Workspace Refresh action missing");
-}
-refresh.click();
-await waitFor(
-  () => document.querySelector("#navigator-flyout-list") === null,
-  "Workspace Refresh did not dismiss the menu"
-);
-workspaceMenu.click();
-await waitFor(
-  () => document.querySelector("#navigator-flyout-list") !== null,
-  "Workspace flyout did not reopen"
-);
-document.dispatchEvent(
-  new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })
-);
-await waitFor(
-  () => document.querySelector("#navigator-flyout-list") === null,
-  "Workspace flyout did not dismiss"
-);
+const navigator = document.querySelector(".thread-split-navigator");
 const workspaceRow = document.querySelector("#navigator-list .workspace-row");
 if (!(workspaceRow instanceof HTMLElement)) {
   throw new Error("Workspace row missing");
@@ -1224,4 +1177,40 @@ closeWorkspace.click();
 await waitFor(
   () => document.querySelector("#navigator-list .workspace-row") === null,
   "Close Workspace did not remove the Workspace from the navigator"
+);
+const recoveryState = {
+  badge: 0,
+  permission: "checking",
+  type: "state",
+  view: "home",
+};
+if (
+  !("receiveDiagnostic" in window) ||
+  typeof window.receiveDiagnostic !== "function"
+) {
+  throw new Error("Host state receiver is missing");
+}
+Reflect.apply(window.receiveDiagnostic, window, [
+  { ...recoveryState, host: "stopped", pid: null },
+]);
+await waitFor(
+  () => document.querySelector(".host-recovery:modal") !== null,
+  "Host disconnect did not block the app with a modal"
+);
+const recovery = document.querySelector(".host-recovery");
+if (!(recovery instanceof HTMLDialogElement)) {
+  throw new Error("Host recovery dialog is missing");
+}
+const cancel = new Event("cancel", { cancelable: true });
+recovery.dispatchEvent(cancel);
+check(
+  cancel.defaultPrevented && recovery.open,
+  "Host recovery modal can be dismissed"
+);
+Reflect.apply(window.receiveDiagnostic, window, [
+  { ...recoveryState, host: "running", pid: 1 },
+]);
+await waitFor(
+  () => document.querySelector(".host-recovery") === null,
+  "Host recovery modal did not clear after reconnect"
 );
