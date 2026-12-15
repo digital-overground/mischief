@@ -26,6 +26,7 @@ export const Conversation = ({
   setup,
   transcriptKey,
   visibleCount,
+  writeClipboard,
 }: {
   children?: ReactNode;
   className?: string;
@@ -44,6 +45,7 @@ export const Conversation = ({
   setup?: RenderedSetupStep;
   transcriptKey?: string;
   visibleCount: number;
+  writeClipboard?: (text: string) => Promise<void>;
 }): React.JSX.Element => {
   const [scrolledThread, setScrolledThread] = useState<string | null>(null);
   const threadId = setup ? undefined : selected?.id;
@@ -79,6 +81,7 @@ export const Conversation = ({
             selectedSetupOptions={selectedSetupOptions}
             setup={setup}
             visibleCount={visibleCount}
+            writeClipboard={writeClipboard}
           />
           {children}
           <div

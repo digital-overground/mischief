@@ -4196,43 +4196,53 @@ describe("React webview", () => {
     await unmount();
   });
 
-  test("copies and clears highlighted transcript text when selection ends", async () => {
-    const unmount = await renderApp();
-    const state = threadState("selected", []);
-    if (state.type !== "state" || !state.threads.selected) {
-      throw new Error("Missing selected Thread");
-    }
-    state.threads.selected.items = [
-      { id: "assistant", kind: "assistant", text: "Copy this" },
-    ];
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", { data: state }));
-    });
-    const body = document.querySelector<HTMLElement>("#transcript .body");
-    const selection = window.getSelection();
-    if (!body || !selection) {
-      throw new Error("Missing transcript selection");
-    }
-    const range = document.createRange();
-    range.selectNodeContents(body);
-    selection.removeAllRanges();
-    selection.addRange(range);
-
-    await act(async () => {
-      body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      // Browser finalizes selection after mouseup handlers.
+  test.each([true, false])(
+    "only clears highlighted text and reports copied when the clipboard write succeeds (%s)",
+    async (accepted) => {
+      const unmount = await renderApp();
+      const state = threadState("selected", []);
+      if (state.type !== "state" || !state.threads.selected) {
+        throw new Error("Missing selected Thread");
+      }
+      state.threads.selected.items = [
+        { id: "assistant", kind: "assistant", text: "Copy this" },
+      ];
+      act(() => {
+        window.dispatchEvent(new MessageEvent("message", { data: state }));
+      });
+      const body = document.querySelector<HTMLElement>("#transcript .body");
+      const selection = window.getSelection();
+      if (!body || !selection) {
+        throw new Error("Missing transcript selection");
+      }
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      selection.removeAllRanges();
       selection.addRange(range);
-      await Promise.resolve();
-    });
+      const clear = vi.spyOn(selection, "removeAllRanges");
+      const selectionText = vi
+        .spyOn(selection, "toString")
+        .mockReturnValue("Copy this");
+      if (!accepted) {
+        writeText.mockRejectedValueOnce(new Error("Clipboard unavailable"));
+      }
 
-    expect(writeText).toHaveBeenCalledExactlyOnceWith("Copy this");
-    expect(document.querySelector(".toast")?.textContent).toBe(
-      "copied to clipboard"
-    );
-    void act(() => vi.advanceTimersByTime(1));
-    expect(selection.toString()).toBe("");
-    await unmount();
-  });
+      await act(async () => {
+        body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("Copy this");
+      expect(document.querySelector(".toast")?.textContent).toBe(
+        accepted ? "copied to clipboard" : undefined
+      );
+      void act(() => vi.advanceTimersByTime(1));
+      expect(clear).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      clear.mockRestore();
+      selectionText.mockRestore();
+      await unmount();
+    }
+  );
 
   test("defers worst-case context matching outside the input event", async () => {
     const unmount = await renderApp();

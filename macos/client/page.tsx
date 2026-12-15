@@ -1356,6 +1356,15 @@ const App = (): React.JSX.Element => {
                     }}
                     selectedSetupOptions={[]}
                     visibleCount={visibleCount}
+                    writeClipboard={async (text) => {
+                      if (
+                        (await request<unknown>("copyTranscriptText", {
+                          text,
+                        })) !== true
+                      ) {
+                        throw new Error("Clipboard write not confirmed");
+                      }
+                    }}
                   >
                     {notice !== "" || selectedThread.error !== undefined ? (
                       <div className="thread-notice" role="status">

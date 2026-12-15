@@ -191,6 +191,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         }
         app.submenu?.addItem(withTitle: "Quit Mischief", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(app)
+        let edit = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.submenu = editMenu
+        menu.addItem(edit)
         NSApp.mainMenu = menu
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().getNotificationSettings { settings in
@@ -215,6 +223,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NSApp.terminate(nil) }
         }
         if arguments.contains("--smoke-close") {
+            let paste = NSApp.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Paste")
+            precondition(paste?.action == #selector(NSText.paste(_:)) && paste?.keyEquivalent == "v" && paste?.keyEquivalentModifierMask == .command && paste?.target == nil, "Missing responder-chain Command-V")
             precondition(sourceLine("L87") == 87 && sourceLine("L564-L572") == 564 && sourceLine("L32-36") == 32)
             precondition(sourceLine("L0") == nil && sourceLine("L87x") == nil)
             guard let window, let webView else { fatalError("Diagnostic window did not open") }
@@ -472,6 +482,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             // Reconnect only the client so snapshots and pending interactions reach the mounted page.
             if let host { hostDisconnected(host) }
             if installedHost != nil { startHost() } else { updatePage() }
+        case "copyTranscriptText":
+            guard message.frameInfo.isMainFrame, message.webView === webView else { return }
+            copyTranscriptText(body)
         case "rememberClientView":
             guard message.frameInfo.isMainFrame, !backgroundSmoke else { return }
             var state: [String: Any] = [:]
@@ -679,6 +692,25 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
                 updatePage()
             }
         default: break
+        }
+    }
+
+    private func copyTranscriptText(_ body: [String: Any]) {
+        guard let requestId = body["requestId"] as? String, requestId.count <= 128 else { return }
+        var result: [String: Any] = ["type": "result", "requestId": requestId]
+        if let text = body["text"] as? String, !text.isEmpty, text.utf8.count <= 1_048_576 {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            if pasteboard.setString(text, forType: .string) {
+                result["value"] = true
+            } else {
+                result["error"] = "Could not write to the system clipboard"
+            }
+        } else {
+            result["error"] = "Invalid clipboard text"
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: result) {
+            forwardHostMessage(data)
         }
     }
 

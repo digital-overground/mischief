@@ -1029,6 +1029,9 @@ export const Transcript = ({
   selectedSetupOptions,
   setup,
   visibleCount,
+  writeClipboard = async (text) => {
+    await navigator.clipboard.writeText(text);
+  },
 }: {
   onAction: TranscriptActionHandler;
   onCopied: () => void;
@@ -1037,17 +1040,33 @@ export const Transcript = ({
   selectedSetupOptions: string[];
   setup?: RenderedSetupStep;
   visibleCount: number;
+  writeClipboard?: (text: string) => Promise<void>;
 }): React.JSX.Element => {
-  const onTranscriptHighlight = async (): Promise<void> => {
+  const onTranscriptHighlight = async (
+    transcript: HTMLElement
+  ): Promise<void> => {
     const selection = window.getSelection();
     const text = selection?.toString();
-    if (selection && isNonEmpty(text)) {
-      await navigator.clipboard.writeText(text);
-      setTimeout(() => {
-        selection.removeAllRanges();
-      }, 0);
-      onCopied();
+    if (
+      !selection ||
+      !isNonEmpty(text) ||
+      !transcript.contains(selection.anchorNode) ||
+      !transcript.contains(selection.focusNode)
+    ) {
+      return;
     }
+    try {
+      await writeClipboard(text);
+    } catch {
+      // Leave the text selected so the user can still copy it manually.
+      return;
+    }
+    setTimeout(() => {
+      if (selection.toString() === text) {
+        selection.removeAllRanges();
+      }
+    }, 0);
+    onCopied();
   };
   const items = selected?.items.filter((item) => item.kind !== "plan") ?? [];
   let content: ReactNode;
@@ -1093,8 +1112,8 @@ export const Transcript = ({
     <TranscriptActions value={onAction}>
       <div
         id="transcript"
-        onMouseUp={() => {
-          void onTranscriptHighlight();
+        onMouseUp={(event) => {
+          void onTranscriptHighlight(event.currentTarget);
         }}
       >
         {content}
