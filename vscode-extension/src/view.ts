@@ -364,6 +364,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
   private databaseWorkspaces: string;
   private profileRefresh = Promise.resolve();
   private hostConnection?: HostConnectionStatus;
+  private revealLatest?: { sequence: number; threadId: string };
   private setupPrompt?: string;
   private setupStep?: SetupStep;
   private setupAgentId?: AgentId;
@@ -400,13 +401,20 @@ export class MischiefView implements vscode.WebviewViewProvider {
       } else if (change?.type === "sessionOperation") {
         this.renderSessionOperation(change);
       } else if (change?.type === "remoteSelection") {
-        this.render();
+        const threadId = threads.snapshot().selected?.id;
+        if (isNonEmpty(threadId)) {
+          this.revealLatest = {
+            sequence: (this.revealLatest?.sequence ?? 0) + 1,
+            threadId,
+          };
+        }
         void MischiefView.run(
           (async () => {
             await vscode.commands.executeCommand(
               "workbench.view.extension.mischief"
             );
             this.view?.show(false);
+            this.render();
           })()
         );
       } else {
@@ -1909,6 +1917,10 @@ export class MischiefView implements vscode.WebviewViewProvider {
       font:
         font !== undefined && font.length > 0 ? font : DEFAULT_MONO_FONT_FAMILY,
       projects: this.projectsSnapshot,
+      ...(this.revealLatest &&
+      this.revealLatest.threadId === threads.selected?.id
+        ? { revealLatest: this.revealLatest.sequence }
+        : {}),
       ...(this.setupStep
         ? {
             setup: {

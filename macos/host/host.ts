@@ -26,6 +26,12 @@ import {
   selectThread,
   snapshot,
 } from "./library.js";
+import {
+  openThreadInVSCode,
+  parseNotification,
+  postNotification,
+  takeNotificationResponse,
+} from "./notification.js";
 import { writeClient } from "./output.js";
 import { acquireHostOwnership, acquireProfileOwnership } from "./ownership.js";
 import {
@@ -38,6 +44,7 @@ import {
   workspaceStatuses,
 } from "./projects.js";
 import { HostThreads } from "./threads.js";
+import type { ThreadNotice } from "./threads.js";
 
 interface ProjectChoice {
   command: string;
@@ -85,6 +92,38 @@ const state = (): void => {
   send({ badge, pid: process.pid, type: "state", view });
 };
 
+const noticeText = {
+  completed: {
+    message: "Open the Thread to see the result.",
+    reason: "Agent finished",
+  },
+  error: {
+    message: "Open the Thread to review the error.",
+    reason: "Agent failed",
+  },
+  waiting: {
+    message: "Open the Thread to respond.",
+    reason: "Agent needs input",
+  },
+} satisfies Record<ThreadNotice, { message: string; reason: string }>;
+
+const notifyThread = async (
+  notice: ThreadNotice,
+  { id, workspace }: { id: string; workspace: string }
+): Promise<void> => {
+  if (process.env.MISCHIEF_DISABLE_THREAD_NOTIFICATIONS === "1") {
+    return;
+  }
+  const library = await snapshot(process.env.MISCHIEF_PROFILE_DB);
+  if (!library.workspaces.some((item) => item.path === workspace)) {
+    return;
+  }
+  await postNotification({
+    ...noticeText[notice],
+    action: { kind: "openVSCode", options: { threadId: id } },
+  });
+};
+
 const refresh = async (): Promise<void> => {
   if (refreshing) {
     return;
@@ -92,7 +131,7 @@ const refresh = async (): Promise<void> => {
   refreshing = true;
   try {
     const library = await snapshot(process.env.MISCHIEF_PROFILE_DB);
-    const attentionIds =
+    const attention =
       hostThreads
         ?.snapshot()
         .filter(
@@ -101,16 +140,9 @@ const refresh = async (): Promise<void> => {
               (workspace) => workspace.path === thread.workspace
             ) &&
             (thread.status === "waiting" || thread.status === "error")
-        )
-        .map((thread) => thread.id) ?? [];
-    const current = {
-      ...library,
-      attention: attentionIds.length,
-      attentionIds,
-    };
+        ).length ?? 0;
+    const current = { ...library, attention };
     if (JSON.stringify(current) !== JSON.stringify(previous)) {
-      const old = new Set(previous?.attentionIds ?? current.attentionIds);
-      const newIds = current.attentionIds.filter((id) => !old.has(id));
       previous = current;
       badge = current.attention;
       state();
@@ -119,15 +151,6 @@ const refresh = async (): Promise<void> => {
         type: "library",
         workspaces: current.workspaces,
       });
-      for (const id of newIds) {
-        const thread = hostThreads?.snapshot().find((item) => item.id === id);
-        const workspace = current.workspaces.find(
-          (w) => w.path === thread?.workspace
-        );
-        if (workspace) {
-          send({ threadId: id, type: "attention", workspace: workspace.path });
-        }
-      }
     }
   } catch (error) {
     process.stderr.write(`Profile read failed: ${String(error)}\n`);
@@ -626,6 +649,26 @@ const command = (
       send({ type: "notify", view: "diagnostic" });
       break;
     }
+    case "postNotification": {
+      respond(async () => {
+        const notificationId = await postNotification(
+          parseNotification(
+            "notification" in message ? message.notification : undefined
+          )
+        );
+        return { notificationId };
+      });
+      break;
+    }
+    case "takeNotificationResponse": {
+      respond(
+        async () =>
+          await takeNotificationResponse(
+            "notificationId" in message ? message.notificationId : undefined
+          )
+      );
+      break;
+    }
     case "refresh": {
       refresh().catch((error: unknown) => {
         process.stderr.write(`${String(error)}\n`);
@@ -660,6 +703,19 @@ const command = (
       ) {
         send({ path: candidate, type: "openWorkspace" });
       }
+      break;
+    }
+    case "openThreadInVSCode": {
+      respond(async () => {
+        const thread = threads
+          ?.snapshot()
+          .find((record) => record.id === threadId);
+        if (!thread) {
+          throw new Error("Thread no longer exists");
+        }
+        await openThreadInVSCode(thread, process.env.MISCHIEF_PROFILE_DB);
+        return {};
+      });
       break;
     }
     case "openThread": {
@@ -731,10 +787,21 @@ const startDaemon = async (): Promise<void> => {
     }
   });
   try {
-    threads = await HostThreads.open(profilePath, acp, (event) => {
-      send(event);
-      void refresh();
-    });
+    threads = await HostThreads.open(
+      profilePath,
+      acp,
+      (event) => {
+        send(event);
+        void refresh();
+      },
+      (notice, thread) => {
+        notifyThread(notice, thread).catch((error: unknown) => {
+          process.stderr.write(
+            `Could not notify for Thread ${thread.id}: ${String(error)}\n`
+          );
+        });
+      }
+    );
     hostThreads = threads;
   } catch (error) {
     await releaseProfile();

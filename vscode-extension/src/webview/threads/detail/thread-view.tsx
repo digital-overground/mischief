@@ -22,12 +22,14 @@ const noTranscriptItems: RenderedTranscriptItem[] = [];
 export const ThreadView = ({
   agentIcons,
   contextItems,
+  revealLatest,
   setup,
   snapshot,
   transcript,
 }: {
   agentIcons?: Partial<Record<AgentId, string>>;
   contextItems: string[];
+  revealLatest?: number;
   setup?: RenderedSetupStep;
   snapshot: RenderedThreadsSnapshot;
   transcript: {
@@ -39,6 +41,7 @@ export const ThreadView = ({
   const chat = useRef<HTMLDivElement>(null);
   const chatContent = useRef<HTMLDivElement>(null);
   const previousThread = useRef<string | null>(null);
+  const previousReveal = useRef<number | null>(null);
   const [copyNotice, setCopyNotice] = useState(0);
   const [selectedSetupOptions, setSelectedSetupOptions] = useState<string[]>(
     []
@@ -75,7 +78,14 @@ export const ThreadView = ({
   const changed = previousThread.current !== selected?.id;
   useLayoutEffect(() => {
     const container = chat.current;
-    if (changed) {
+    const revealed =
+      isNonEmpty(selected?.id) &&
+      revealLatest !== undefined &&
+      revealLatest !== previousReveal.current;
+    if (changed || revealed) {
+      if (revealed) {
+        previousReveal.current = revealLatest;
+      }
       shouldStick.current = true;
       prependHeight.current = null;
       previousItemCount.current = historyItems.length;
@@ -96,7 +106,7 @@ export const ThreadView = ({
       container.scrollTop = container.scrollHeight;
     }
     previousThread.current = selected?.id ?? null;
-  }, [changed, selected, transcriptItems, visibleCount]);
+  }, [changed, revealLatest, selected, transcriptItems, visibleCount]);
   useEffect(() => {
     const container = chat.current;
     const content = chatContent.current;
@@ -199,17 +209,16 @@ export const ThreadView = ({
           onCopied={() => {
             setCopyNotice((notice) => notice + 1);
           }}
+          onJumpLatest={() => {
+            prependHeight.current = null;
+            shouldStick.current = true;
+          }}
           onLoadOlder={() => {
             prependHeight.current = chat.current?.scrollHeight ?? null;
             postMessage({ type: "loadOlder" });
           }}
-          onScroll={(event) => {
-            const container = event.currentTarget;
-            shouldStick.current =
-              container.scrollHeight -
-                container.scrollTop -
-                container.clientHeight <
-              48;
+          onScroll={(container, nearLatest) => {
+            shouldStick.current = nearLatest;
             if (
               container.scrollTop < 100 &&
               prependHeight.current === null &&

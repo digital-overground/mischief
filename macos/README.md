@@ -36,6 +36,51 @@ From the repo root, run `pnpm --dir macos build:client` and launch the signed ap
 
 After a React or CSS change, run `pnpm --dir macos build:client` again and press **⌘R** in the same app. Reload resets unsent drafts and other in-page state. It reconnects to the same Host, so active turns continue. Swift or Host changes are outside this loop.
 
+## Host notifications
+
+Copy the signed `Mischief Notifier.app` from the built `Mischief.app/Contents/Resources` to `~/Applications` using Finder. The Host uses that stable location even when the Mischief UI is quit. Allow notifications for **Mischief Notifier** when macOS asks; no App Management access is needed.
+
+The Host sends **Agent needs input** on a live permission or elicitation wait, **Agent failed** when a Thread enters an error state, and **Agent finished** when its last queued prompt succeeds. Only active Workspaces notify. Starting the Host or reconnecting a client does not replay notices; cancelling a turn does not count as finishing. Clicking a banner reveals the exact Thread in VS Code. Banner text excludes Thread names, prompt content, and error details. The Host does not check which Thread a client is currently showing. Test installations can set `MISCHIEF_DISABLE_THREAD_NOTIFICATIONS=1` to suppress automatic banners.
+
+As a smoke test, quit Mischief and send this command after the version 1 hello on the local Host socket:
+
+```json
+{
+  "type": "command",
+  "action": "postNotification",
+  "requestId": "typed-action-4",
+  "notification": {
+    "reason": "Mischief typed action test #4",
+    "message": "Click to open the specified Thread in VS Code.",
+    "action": {
+      "kind": "openVSCode",
+      "options": { "threadId": "11111111-1111-4111-8111-111111111111" }
+    },
+    "actions": [
+      {
+        "id": "unit",
+        "title": "Run unit tests",
+        "action": { "kind": "choice" }
+      },
+      { "id": "reply", "title": "Reply…", "action": { "kind": "textReply" } },
+      {
+        "id": "app",
+        "title": "Open Mischief",
+        "action": { "kind": "openMischief" }
+      }
+    ]
+  }
+}
+```
+
+`reason` is the title (1–100 characters), `message` is the body (1–500 characters), and `action` controls the banner click. `actions` is optional and contains up to four menu items, each with a unique `id` (1–64 ASCII letters, digits, `_`, or `-`), a nonblank `title` (up to 60 characters), and an `action` object. Compact macOS banners may show only the first two.
+
+- `{ "kind": "openVSCode" }` opens the editor. Add `options.threadId` to open a specific Thread. Replace the example UUID with an existing Host Thread ID in an active Workspace. The Host validates and saves the selection before opening that Workspace; it must still be reachable when you click.
+- `{ "kind": "openMischief" }` opens the installed macOS app.
+- `{ "kind": "choice" }` and `{ "kind": "textReply" }` are menu-only; `{ "kind": "none" }` is banner-only.
+
+The `postNotification` result contains `value.notificationId`. It confirms handoff, not banner visibility. After a menu selection, retrieve it once with `{"type":"command","action":"takeNotificationResponse","notificationId":"<id>","requestId":"read-1"}`. The result is `null` until answered, `{ "actionId": "unit" }` for a choice, or `{ "actionId": "reply", "text": "Unit tests only" }` for a text reply (up to 2,000 characters). Menu items that open an app also return their action ID. The helper records selections in a private file until the caller retrieves them. A caller must check any underlying question is still pending before applying the response. Automatic Thread notifications open the Thread rather than handling Agent replies in the banner.
+
 ## Phase 2 companion check
 
 Manual Xcode run against the Default VS Code profile confirmed: correct Project/Workspace/Thread grouping; opening the correct Workspace and Thread in VS Code; adding and deactivating a disposable Workspace in both clients; an accurate Dock count and one notification when a Thread newly needs attention; clicking that notification with the app window closed reopened the app and selected the Thread in VS Code; restarting with pre-existing attention restored the count without another notification. Automated build, signing, lint, typecheck, and tests also pass.

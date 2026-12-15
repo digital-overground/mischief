@@ -146,6 +146,7 @@ export const App = (): React.JSX.Element => {
         <ThreadView
           agentIcons={snapshot.agentIcons}
           contextItems={contextItems}
+          revealLatest={snapshot.revealLatest}
           setup={snapshot.setup}
           snapshot={snapshot.threads}
           transcript={transcript}

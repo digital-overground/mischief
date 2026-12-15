@@ -98,7 +98,7 @@ private func startBackgroundHost(_ host: URL) throws {
     }
     try files.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
     var hostEnvironment: [String: String] = [:]
-    for name in ["MISCHIEF_HOST_PROFILE", "MISCHIEF_HOST_SOCKET", "MISCHIEF_PROFILE_DB"] {
+    for name in ["MISCHIEF_HOST_PROFILE", "MISCHIEF_HOST_SOCKET", "MISCHIEF_PROFILE_DB", "MISCHIEF_DISABLE_THREAD_NOTIFICATIONS"] {
         if let value = environment[name] { hostEnvironment[name] = value }
     }
     let job: [String: Any] = [
@@ -148,9 +148,7 @@ private struct HostMessage: Decodable {
     let view: String?
     let workspaces: [LibraryWorkspace]?
     let attention: Int?
-    let workspace: String?
     let path: String?
-    let threadId: String?
     let message: String?
     let features: [String]?
 }
@@ -650,10 +648,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             NSWorkspace.shared.open([URL(fileURLWithPath: workspace.path)], withApplicationAt: code, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                 if let error { NSLog("Could not open VS Code: %@", error.localizedDescription) }
             }
-        case "attention":
-            guard let workspace = message.workspace, let threadId = message.threadId,
-                  library?.workspaces?.contains(where: { $0.path == workspace && $0.threads.contains(where: { $0.id == threadId }) }) == true else { return }
-            requestNotification(workspace: workspace, threadId: threadId)
         case "notify":
             guard message.view == "diagnostic" else { return }
             requestNotification()
@@ -782,7 +776,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         }
     }
 
-    private func requestNotification(workspace: String? = nil, threadId: String? = nil) {
+    private func requestNotification() {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
             DispatchQueue.main.async {
@@ -790,14 +784,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
                 self.updatePage()
                 guard granted else { return }
                 let content = UNMutableNotificationContent()
-                let target = self.library?.workspaces?.first(where: { $0.path == workspace })
-                content.title = target?.threads.first(where: { $0.id == threadId })?.name ?? "Mischief diagnostic"
-                content.body = target == nil ? "Open the diagnostic view" : "Thread needs attention in \(target?.name ?? "Workspace")"
-                if let workspace, let threadId {
-                    content.userInfo = ["workspace": workspace, "threadId": threadId]
-                } else {
-                    content.userInfo = ["view": "diagnostic"]
-                }
+                content.title = "Mischief diagnostic"
+                content.body = "Open the diagnostic view"
+                content.userInfo = ["view": "diagnostic"]
                 center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
                     if let error { NSLog("Notification failed: %@", error.localizedDescription) }
                 }

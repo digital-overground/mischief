@@ -37,3 +37,4 @@ PATH="$resources:$PATH" ./node_modules/.bin/esbuild host/host.ts --bundle --plat
 xcrun swift client/icon.swift ../vscode-extension/media/icon.png "$resources/Mischief.png"
 sips -s format icns "$resources/Mischief.png" --out "$resources/Mischief.icns" >/dev/null
 rm "$resources/Mischief.png"
+SIGN_IDENTITY="$identity" bash build-notifier.sh "$resources/Mischief Notifier.app" "$resources/Mischief.icns"

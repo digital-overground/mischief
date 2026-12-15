@@ -79,11 +79,18 @@ interface HostThreadAcp {
   ) => Promise<void>;
 }
 
+export type ThreadNotice = "waiting" | "error" | "completed";
+type NotifyThread = (
+  notice: ThreadNotice,
+  thread: Pick<HostThreadRecord, "id" | "workspace">
+) => void;
+
 /** Owns durable Thread identity and maps it to the Host's ACP sessions. */
 export class HostThreads {
   private readonly acp: HostThreadAcp;
   private readonly store: HostThreadStore;
   private readonly emit: (message: unknown) => void;
+  private notify?: NotifyThread;
   private readonly active = new Set<string>();
   private readonly cancelled = new Set<string>();
   private readonly creating = new Map<string, Promise<void>>();
@@ -111,7 +118,8 @@ export class HostThreads {
   static async open(
     profilePath: string,
     acp: HostThreadAcp,
-    emit: (message: unknown) => void
+    emit: (message: unknown) => void,
+    notify?: NotifyThread
   ): Promise<HostThreads> {
     const store = await HostThreadStore.open(profilePath);
     try {
@@ -128,6 +136,8 @@ export class HostThreads {
           );
         }
       }
+      // Restored or interrupted records are not new notifications.
+      threads.notify = notify;
       return threads;
     } catch (error) {
       store.close();
@@ -670,6 +680,7 @@ export class HostThreads {
     const queue = this.queues.get(record.id) ?? [];
     try {
       let prompt: QueuedPrompt | undefined;
+      let completed = false;
       [prompt] = queue;
       while (prompt !== undefined) {
         try {
@@ -688,6 +699,7 @@ export class HostThreads {
           }
           await this.update(record, "running");
           let stopReason: "cancelled" | "completed";
+          completed = false;
           if (this.cancelled.delete(record.id)) {
             stopReason = "cancelled";
           } else {
@@ -697,7 +709,8 @@ export class HostThreads {
               prompt.text,
               prompt.images
             );
-            this.cancelled.delete(record.id);
+            const cancellationRequested = this.cancelled.delete(record.id);
+            completed = stopReason === "completed" && !cancellationRequested;
           }
           this.emit({
             promptId: prompt.id,
@@ -736,6 +749,9 @@ export class HostThreads {
         [prompt] = queue;
       }
       await this.update(record, "idle");
+      if (completed && queue.length === 0) {
+        this.notify?.("completed", record);
+      }
       void this.refreshTitle(record);
     } finally {
       this.active.delete(record.id);
@@ -782,6 +798,7 @@ export class HostThreads {
     status: HostThreadRecord["status"],
     error?: string
   ): Promise<void> {
+    const changed = record.status !== status;
     record.status = status;
     record.updatedAt = new Date().toISOString();
     record.writtenAt = Date.now();
@@ -792,6 +809,9 @@ export class HostThreads {
     }
     this.store.save(record);
     this.changed();
+    if (changed && (status === "waiting" || status === "error")) {
+      this.notify?.(status, record);
+    }
   }
 
   private queueSnapshot(threadId: string): unknown {

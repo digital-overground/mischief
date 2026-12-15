@@ -19,7 +19,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { describe, test } from "vitest";
+import { afterAll, beforeAll, describe, test, vi } from "vitest";
 
 import { writeClient } from "../output.js";
 
@@ -65,6 +65,14 @@ const stopService = async (service: string): Promise<void> => {
 
 // The packaged executable, not the development Node runtime, is exercised here.
 describe("signed macOS app", () => {
+  beforeAll(() => {
+    vi.stubEnv("MISCHIEF_DISABLE_THREAD_NOTIFICATIONS", "1");
+  });
+
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+
   test(
     "packaged Thread view sends prompts, renders Markdown, and loads older messages",
     { timeout: 50_000 },

@@ -1300,6 +1300,10 @@ const App = (): React.JSX.Element => {
                     onCopied={() => {
                       setCopyNotice((count) => count + 1);
                     }}
+                    onJumpLatest={() => {
+                      prepend.current = null;
+                      stickToBottom.current = true;
+                    }}
                     onLoadOlder={() => {
                       const container = scroll.current;
                       if (container) {
@@ -1311,13 +1315,8 @@ const App = (): React.JSX.Element => {
                       }
                       void loadOlder();
                     }}
-                    onScroll={(event) => {
-                      const container = event.currentTarget;
-                      stickToBottom.current =
-                        container.scrollHeight -
-                          container.scrollTop -
-                          container.clientHeight <
-                        80;
+                    onScroll={(container, nearLatest) => {
+                      stickToBottom.current = nearLatest;
                       if (
                         container.scrollTop < 100 &&
                         prepend.current === null &&

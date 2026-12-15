@@ -14,6 +14,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { HostThreadStore } from "../thread-store";
 import { HostThreads } from "../threads";
+import type { ThreadNotice } from "../threads";
 
 const roots: string[] = [];
 const acpSession = (sessionId: string) => ({
@@ -707,6 +708,78 @@ describe("Host Threads", () => {
     expect(prompts).toBe(0);
   });
 
+  test("notifies once on waiting, on failure, and when successful queued prompts finish", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-host-notices-"));
+    roots.push(root);
+    const turns = [
+      deferred<Error>(),
+      deferred<"completed">(),
+      deferred<"completed">(),
+    ] as const;
+    const notices: ThreadNotice[] = [];
+    let started = 0;
+    const threads = await HostThreads.open(
+      root,
+      {
+        cancel: async () => {
+          await Promise.resolve();
+        },
+        create: async () => await Promise.resolve(acpSession("session-1")),
+        load: async () => await Promise.resolve(acpSession("session-1")),
+        prompt: async () => {
+          const turn = turns[started];
+          started += 1;
+          const result = await turn?.promise;
+          if (result instanceof Error) {
+            throw result;
+          }
+          return "completed";
+        },
+        setConfig: async () => {
+          await Promise.resolve();
+        },
+      },
+      () => {},
+      (notice) => {
+        notices.push(notice);
+      }
+    );
+    const created = await threads.create("magpi-acp", "/workspace");
+    expect(notices).toStrictEqual([]);
+    await threads.prompt(created.id, "Needs permission");
+    await vi.waitFor(() => {
+      expect(started).toBe(1);
+    });
+    const permission = {
+      agentId: "magpi-acp",
+      interactionId: "permission-1",
+      request: {
+        options: [],
+        sessionId: "session-1",
+        toolCall: { toolCallId: "tool-1" },
+      },
+      type: "acpPermission" as const,
+    };
+    threads.event(permission);
+    threads.event(permission);
+    expect(notices).toStrictEqual(["waiting"]);
+    turns[0].resolve(new Error("Agent lost connection"));
+    await vi.waitFor(() => {
+      expect(notices).toStrictEqual(["waiting", "error"]);
+    });
+    await threads.prompt(created.id, "First");
+    await threads.prompt(created.id, "Second");
+    turns[1].resolve("completed");
+    await vi.waitFor(() => {
+      expect(started).toBe(3);
+    });
+    expect(notices).toStrictEqual(["waiting", "error"]);
+    turns[2].resolve("completed");
+    await vi.waitFor(() => {
+      expect(notices).toStrictEqual(["waiting", "error", "completed"]);
+    });
+  });
+
   test("runs queued prompts in order and returns queued text on cancel", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "mischief-host-threads-"));
     roots.push(root);
@@ -716,6 +789,7 @@ describe("Host Threads", () => {
     ];
     const prompts: string[] = [];
     const events: unknown[] = [];
+    const notify = vi.fn<(notice: ThreadNotice) => void>();
     const threads = await HostThreads.open(
       root,
       {
@@ -739,7 +813,8 @@ describe("Host Threads", () => {
       },
       (event) => {
         events.push(event);
-      }
+      },
+      notify
     );
     const created = await threads.create("magpi-acp", "/workspace");
     await expect(threads.prompt(created.id, "First")).resolves.toMatchObject({
@@ -762,6 +837,7 @@ describe("Host Threads", () => {
     await vi.waitFor(() => {
       expect(threads.snapshot()[0]).toMatchObject({ status: "idle" });
     });
+    expect(notify).not.toHaveBeenCalled();
     expect(events).toContainEqual({
       drafts: ["Third"],
       threadId: created.id,
@@ -806,7 +882,9 @@ describe("Host Threads", () => {
       });
     });
 
-    const restarted = await HostThreads.open(root, acp, () => {});
+    const notify = vi.fn<(notice: ThreadNotice) => void>();
+    const restarted = await HostThreads.open(root, acp, () => {}, notify);
+    expect(notify).not.toHaveBeenCalled();
     expect(restarted.snapshot()).toMatchObject([
       {
         error: "Host stopped during an active turn",

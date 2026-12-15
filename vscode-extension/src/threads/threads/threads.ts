@@ -234,6 +234,7 @@ export class Threads {
           void this.load(next);
         }
       }
+      this.queueSelectionSync(true);
       this.emit();
     });
   }
@@ -249,11 +250,11 @@ export class Threads {
       .snapshot()
       .selections.find((candidate) => candidate.workspace === workspace);
     const selected = selection?.threadId;
-    this.lastFocusRequest = selection?.focusRequest;
     this.selectedId = records.some((record) => record.id === selected)
       ? selected
       : records[0]?.id;
     this.draft = !isNonEmpty(this.selectedId);
+    this.queueSelectionSync(true);
     if (isNonEmpty(this.selectedId)) {
       await this.load(this.requireRecord(this.selectedId));
     }
@@ -1511,7 +1512,7 @@ export class Threads {
     );
   }
 
-  private queueSelectionSync(): void {
+  private queueSelectionSync(focusOnly = false): void {
     const previous = this.selectionSync;
     const operation = (async () => {
       await previous;
@@ -1533,6 +1534,9 @@ export class Threads {
       const focus =
         isNonEmpty(selection.focusRequest) &&
         selection.focusRequest !== this.lastFocusRequest;
+      if (focusOnly && !focus) {
+        return;
+      }
       this.lastFocusRequest = selection.focusRequest;
       if (selected === this.selectedId) {
         if (focus) {

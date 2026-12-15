@@ -3509,6 +3509,93 @@ describe("React webview", () => {
     await unmount();
   });
 
+  test("shows a floating jump control when scrolled up and resumes following new messages", async () => {
+    const unmount = await renderApp();
+    const state = threadState("selected", []);
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data: state }));
+    });
+    const chat = document.querySelector<HTMLDivElement>("#chat");
+    if (!chat) {
+      throw new Error("Missing transcript");
+    }
+    let height = 1200;
+    Object.defineProperties(chat, {
+      clientHeight: { value: 300 },
+      scrollHeight: { get: () => height },
+    });
+    const jump = () =>
+      chat.parentElement?.querySelector<HTMLButtonElement>(
+        ":scope > button.transcript-jump-latest"
+      ) ?? null;
+    expect(jump()).toBeNull();
+    act(() => {
+      chat.scrollTop = 300;
+      chat.dispatchEvent(new Event("scroll"));
+    });
+    const control = jump();
+    expect(control?.textContent).toContain("Jump to latest message");
+    act(() => {
+      control?.click();
+    });
+    expect(chat.scrollTop).toBe(1200);
+    expect(jump()).toBeNull();
+    height = 1400;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            item: { id: "tail", kind: "assistant", text: "New message" },
+            streaming: true,
+            threadId: "selected",
+            type: "transcript",
+          } satisfies HostToWebviewMessage,
+        })
+      );
+    });
+    expect(chat.scrollTop).toBe(1400);
+    await unmount();
+  });
+
+  test("revealing the same Thread scrolls to the latest message once", async () => {
+    const unmount = await renderApp();
+    const state = threadState("selected", []);
+    const send = (revealLatest?: number): void => {
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", { data: { ...state, revealLatest } })
+        );
+      });
+    };
+    send();
+    const chat = document.querySelector<HTMLDivElement>("#chat");
+    if (!chat || !state.threads.selected) {
+      throw new Error("Missing selected Thread");
+    }
+    Object.defineProperties(chat, {
+      clientHeight: { value: 300 },
+      scrollHeight: { value: 1200 },
+    });
+    const scrollUp = (): void => {
+      act(() => {
+        chat.scrollTop = 300;
+        chat.dispatchEvent(new Event("scroll"));
+      });
+    };
+    scrollUp();
+    state.threads.selected.items = [
+      { id: "latest", kind: "assistant", text: "Finished" },
+    ];
+    send();
+    expect(chat.scrollTop).toBe(300);
+    send(1);
+    expect(chat.scrollTop).toBe(1200);
+    scrollUp();
+    send(1);
+    expect(chat.scrollTop).toBe(300);
+    await unmount();
+  });
+
   test("loads older history from the start of a conversation turn", async () => {
     const unmount = await renderApp();
     const state = threadState("selected", []);

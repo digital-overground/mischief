@@ -2281,13 +2281,17 @@ describe("view provider", () => {
         ) => {
           emit = listener;
         },
-        snapshot: () => ({ threads: [] }),
+        snapshot: () => ({
+          selected: { id: "thread", items: [] },
+          threads: [],
+        }),
       }),
       testValue<never>({ fsPath: process.cwd() }),
       testValue<never>({}),
       testValue<never>(profileDatabase())
     );
     const show = vi.fn<(preserveFocus: boolean) => void>();
+    const postMessage = vi.fn<(message: unknown) => void>();
     Object.assign(provider, {
       view: {
         show,
@@ -2295,7 +2299,7 @@ describe("view provider", () => {
           asWebviewUri: (uri: { fsPath: string }) => ({
             toString: () => uri.fsPath,
           }),
-          postMessage: vi.fn<() => void>(),
+          postMessage,
         },
       },
     });
@@ -2309,6 +2313,12 @@ describe("view provider", () => {
         commands: [["workbench.view.extension.mischief"]],
         show: [[false]],
       });
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          revealLatest: 1,
+          type: "state",
+        })
+      );
     });
   });
 
