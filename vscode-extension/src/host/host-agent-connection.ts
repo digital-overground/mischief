@@ -731,6 +731,7 @@ class HostAgentConnection implements AgentConnection {
     this.requireSession(sessionId);
     const id = promptId(
       await this.coordinator.transport.request("threadPrompt", {
+        client: "vscode",
         images,
         text,
         threadId: this.threadId,

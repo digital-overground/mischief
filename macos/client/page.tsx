@@ -140,7 +140,7 @@ declare global {
       };
     };
     receiveDiagnostic: (message: unknown) => void;
-    selectThread: (workspace: string, threadId: string) => void;
+    selectThread: (threadId: string) => void;
     pendingThreadId?: string;
     savedMischiefView?: Record<string, unknown>;
     libraryReady?: boolean;
@@ -634,11 +634,18 @@ const App = (): React.JSX.Element => {
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
   useEffect(() => {
-    window.selectThread = (_workspace, id) => {
+    window.selectThread = (id) => {
+      prepend.current = null;
+      stickToBottom.current = true;
+      const container = scroll.current;
+      if (container) {
+        container.scrollTop = container.scrollHeight;
+      }
       setSelected(id);
     };
     if (window.pendingThreadId !== undefined) {
-      setSelected(window.pendingThreadId);
+      window.selectThread(window.pendingThreadId);
+      delete window.pendingThreadId;
     }
     // oxlint-disable-next-line complexity -- one protocol boundary narrows every Host event before updating UI state.
     window.receiveDiagnostic = (message: unknown) => {

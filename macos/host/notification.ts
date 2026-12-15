@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { selectThread } from "./library.js";
+import type { ThreadData } from "../../shared/threads/record.js";
+import { selectThread, snapshot } from "./library.js";
 
 // oxlint-disable-next-line typescript/strict-void-return -- execFile provides a custom promisified implementation.
 const run = promisify(execFile);
@@ -15,7 +16,8 @@ export type NotificationAction =
   | { kind: "choice" }
   | { kind: "textReply" }
   | { kind: "openVSCode"; options?: { threadId: string } }
-  | { kind: "openMischief" };
+  | { kind: "openMischief" }
+  | { kind: "openThread"; options: { threadId: string } };
 
 export interface NotificationRequest {
   message: string;
@@ -47,8 +49,9 @@ const parseAction = (value: unknown): NotificationAction => {
         }
         break;
       }
+      case "openThread":
       case "openVSCode": {
-        if (value.options === undefined) {
+        if (value.kind === "openVSCode" && value.options === undefined) {
           return { kind: "openVSCode" };
         }
         if (
@@ -57,7 +60,7 @@ const parseAction = (value: unknown): NotificationAction => {
           uuid.test(value.options.threadId)
         ) {
           return {
-            kind: "openVSCode",
+            kind: value.kind,
             options: { threadId: value.options.threadId.toLowerCase() },
           };
         }
@@ -168,6 +171,25 @@ export const openThreadInVSCode = async (
   await run("/usr/bin/open", ["-b", "com.microsoft.VSCode", thread.workspace], {
     timeout: 5000,
   });
+};
+
+export const openNotifiedThread = async (
+  thread: Pick<ThreadData, "id" | "workspace" | "lastPromptClient">,
+  profileDirectory?: string
+): Promise<{ client: "macos"; threadId: string } | { client: "vscode" }> => {
+  if (thread.lastPromptClient === "macos") {
+    const library = await snapshot(profileDirectory);
+    if (
+      !library.workspaces.some(
+        ({ path: workspace }) => workspace === thread.workspace
+      )
+    ) {
+      throw new Error("Thread is not in an active Workspace");
+    }
+    return { client: "macos", threadId: thread.id };
+  }
+  await openThreadInVSCode(thread, profileDirectory);
+  return { client: "vscode" };
 };
 
 export const takeNotificationResponse = async (

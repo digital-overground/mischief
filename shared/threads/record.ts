@@ -5,12 +5,14 @@ import agentConfig from "../agents/config.json";
 export type AgentId = keyof typeof agentConfig;
 export type ThreadStatus = "idle" | "running" | "waiting" | "error";
 export type ThreadOwner = "host";
+export type ThreadClient = "vscode" | "macos";
 
 export interface ThreadData {
   agentId: AgentId;
   createdAt: string;
   error?: string;
   id: string;
+  lastPromptClient?: ThreadClient;
   manualName?: boolean;
   name: string;
   owner: ThreadOwner;
@@ -40,6 +42,8 @@ const isBoundedString = (
   value: unknown,
   maximum = 1_000_000
 ): value is string => typeof value === "string" && value.length <= maximum;
+export const isThreadClient = (value: unknown): value is ThreadClient =>
+  value === "vscode" || value === "macos";
 const isTimestamp = (value: unknown): value is string =>
   isBoundedString(value, 100) &&
   value.length > 0 &&
@@ -84,6 +88,8 @@ export const isThreadData = (value: unknown): value is ThreadData =>
   (value.retryText === undefined || isBoundedString(value.retryText)) &&
   (value.retryHasImages === undefined ||
     typeof value.retryHasImages === "boolean") &&
+  (value.lastPromptClient === undefined ||
+    isThreadClient(value.lastPromptClient)) &&
   (value.manualName === undefined || typeof value.manualName === "boolean") &&
   (value.unread === undefined || typeof value.unread === "boolean") &&
   (value.usage === undefined || isUsage(value.usage));
@@ -93,6 +99,9 @@ export const copyThreadData = (value: ThreadData): ThreadData => ({
   createdAt: value.createdAt,
   ...(value.error === undefined ? {} : { error: value.error }),
   id: value.id,
+  ...(value.lastPromptClient === undefined
+    ? {}
+    : { lastPromptClient: value.lastPromptClient }),
   ...(value.manualName === undefined ? {} : { manualName: value.manualName }),
   name: value.name,
   owner: value.owner,

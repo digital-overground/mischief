@@ -767,8 +767,15 @@ describe("Host Threads", () => {
     await vi.waitFor(() => {
       expect(notices).toStrictEqual(["waiting", "error"]);
     });
-    await threads.prompt(created.id, "First");
-    await threads.prompt(created.id, "Second");
+    await threads.prompt(created.id, "First", [], "vscode");
+    await threads.prompt(created.id, "Second", [], "macos");
+    expect(threads.snapshot()[0]?.lastPromptClient).toBe("macos");
+    const store = await HostThreadStore.open(root);
+    try {
+      expect(store.all()[0]?.lastPromptClient).toBe("macos");
+    } finally {
+      store.close();
+    }
     turns[1].resolve("completed");
     await vi.waitFor(() => {
       expect(started).toBe(3);

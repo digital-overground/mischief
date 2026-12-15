@@ -5,7 +5,10 @@ import path from "node:path";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 
 import { isAgentId, THREAD_UUID_PATTERN } from "../../shared/threads/record.js";
-import type { ThreadRecord } from "../../shared/threads/record.js";
+import type {
+  ThreadClient,
+  ThreadRecord,
+} from "../../shared/threads/record.js";
 import type { HostAcpEvent } from "./acp-manager.js";
 import { HostThreadStore } from "./thread-store.js";
 
@@ -380,7 +383,7 @@ export class HostThreads {
     return Promise.resolve();
   }
 
-  async retry(threadId: string): Promise<void> {
+  async retry(threadId: string, client?: ThreadClient): Promise<void> {
     const record = this.require(threadId);
     if (record.status !== "error") {
       throw new Error("Thread is not ready to retry");
@@ -389,7 +392,7 @@ export class HostThreads {
       throw new Error("Retry the image prompt from a client");
     }
     if (record.retryText !== undefined) {
-      await this.prompt(threadId, record.retryText);
+      await this.prompt(threadId, record.retryText, [], client);
       return;
     }
     if (record.sessionId === undefined) {
@@ -406,11 +409,18 @@ export class HostThreads {
   async prompt(
     threadId: string,
     text: string,
-    images: PromptImage[] = []
+    images: PromptImage[] = [],
+    client?: ThreadClient
   ): Promise<{ position: number; promptId: string }> {
     const record = this.require(threadId);
     if ((text.length === 0 && images.length === 0) || text.length > 1_000_000) {
       throw new TypeError("Invalid Thread prompt text");
+    }
+    if (record.lastPromptClient !== client) {
+      const updated = { ...record, lastPromptClient: client };
+      this.store.save(updated);
+      Object.assign(record, updated);
+      this.changed();
     }
     const prompt = { id: randomUUID(), images, text };
     const queue = this.queues.get(threadId) ?? [];

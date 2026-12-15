@@ -4,12 +4,15 @@ import Network
 import UserNotifications
 
 private struct NotificationAction: Codable {
-    enum Kind: String, Codable { case none, choice, textReply, openVSCode, openMischief }
+    enum Kind: String, Codable { case none, choice, textReply, openVSCode, openMischief, openThread }
     struct Options: Codable { let threadId: UUID }
     let kind: Kind
     let options: Options?
 
-    var valid: Bool { kind == .openVSCode || options == nil }
+    var valid: Bool {
+        if kind == .openThread { return options != nil }
+        return kind == .openVSCode || options == nil
+    }
 }
 
 private struct MenuAction: Codable {
@@ -165,12 +168,15 @@ final class Notifier: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         case .openVSCode:
             if let threadId = action.options?.threadId {
                 guard let hostSocket else { return }
-                openThread(threadId, socket: hostSocket)
+                openThread(threadId, socket: hostSocket, followClient: false)
             } else {
                 openApp("com.microsoft.VSCode")
             }
         case .openMischief:
             openApp("works.digitaloverground.mischief.diagnostic")
+        case .openThread:
+            guard let threadId = action.options?.threadId, let hostSocket else { return }
+            openThread(threadId, socket: hostSocket, followClient: true)
         case .none, .choice, .textReply:
             break
         }
@@ -184,14 +190,27 @@ final class Notifier: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         NSWorkspace.shared.open(app)
     }
 
-    private func openThread(_ id: UUID, socket: String) {
+    private func openMischiefThread(_ threadId: String) {
+        guard UUID(uuidString: threadId) != nil,
+              let url = URL(string: "mischief-thread://open/\(threadId)"),
+              let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "works.digitaloverground.mischief.diagnostic") else {
+            log("Could not find Mischief to open Thread")
+            return
+        }
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if let error { self.log("Could not open Thread in Mischief: \(error.localizedDescription)") }
+        }
+    }
+
+    private func openThread(_ id: UUID, socket: String, followClient: Bool) {
         guard socket.hasPrefix("/"), socket.utf8.count < 104, !socket.utf8.contains(0) else { return }
         let connection = NWConnection(to: .unix(path: socket), using: .tcp)
         let requestId = UUID().uuidString
         let threadId = id.uuidString.lowercased()
+        let command = followClient ? "openNotifiedThread" : "openThreadInVSCode"
         let message = """
         {"type":"hello","version":1}
-        {"type":"command","action":"openThreadInVSCode","threadId":"\(threadId)","requestId":"\(requestId)"}
+        {"type":"command","action":"\(command)","threadId":"\(threadId)","requestId":"\(requestId)"}
 
         """
         let deadline = DispatchWorkItem { connection.cancel() }
@@ -228,7 +247,12 @@ final class Notifier: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 input.removeSubrange(...newline)
                 guard let message = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                       message["type"] as? String == "result", message["requestId"] as? String == requestId else { continue }
-                if let failure = message["error"] as? String { self?.log("Could not open Thread: \(failure)") }
+                if let failure = message["error"] as? String {
+                    self?.log("Could not open Thread: \(failure)")
+                } else if let value = message["value"] as? [String: String], value["client"] == "macos",
+                          let threadId = value["threadId"] {
+                    self?.openMischiefThread(threadId)
+                }
                 deadline.cancel()
                 connection.cancel()
                 return

@@ -176,7 +176,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     private var view = "home"
     private var permission = "checking"
     private var library: HostMessage?
-    private var pendingSelection: (String, String)?
+    private var pendingSelection: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(backgroundSmoke ? .accessory : .regular)
@@ -238,6 +238,22 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         openWindow()
         return true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.last,
+              url.scheme == "mischief-thread", url.host == "open",
+              url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil, url.path.hasPrefix("/") else { return }
+        let threadId = String(url.path.dropFirst())
+        guard UUID(uuidString: threadId) != nil else { return }
+        revealThread(threadId)
+    }
+
+    private func revealThread(_ threadId: String) {
+        pendingSelection = threadId
+        openWindow()
+        updateSelection()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -517,7 +533,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         case "threadTranscript", "threadLoad", "threadPrompt", "threadCancel", "threadRetry", "threadRename", "threadRemove", "threadSetConfig", "acpRespondPermission", "acpRespondElicitation":
             guard let threadId = body["threadId"] as? String,
                   UUID(uuidString: threadId) != nil else { return }
-            send(body)
+            if action == "threadPrompt" || action == "threadRetry" {
+                var request = body
+                request["client"] = "macos"
+                send(request)
+            } else {
+                send(body)
+            }
         case "openFile":
             guard let path = body["path"] as? String,
                   let workspace = body["workspace"] as? String else { return }
@@ -744,8 +766,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     }
 
     private func updateSelection() {
-        guard let webView, let (workspace, threadId) = pendingSelection else { return }
-        webView.evaluateJavaScript("window.pendingThreadId = \(jsonString(threadId)); window.selectThread?.(\(jsonString(workspace)), \(jsonString(threadId)))", completionHandler: nil)
+        guard let webView, let threadId = pendingSelection, !webView.isLoading else { return }
+        let id = jsonString(threadId)
+        webView.evaluateJavaScript("if (window.selectThread) window.selectThread(\(id)); else window.pendingThreadId = \(id)", completionHandler: nil)
         pendingSelection = nil
     }
 
@@ -805,9 +828,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
                 self.openWindow()
                 self.send(["type": "command", "action": "navigate", "view": "diagnostic"])
             } else if let workspace = info["workspace"] as? String, let threadId = info["threadId"] as? String {
-                self.pendingSelection = (workspace, threadId)
-                self.openWindow()
-                self.updateSelection()
+                self.revealThread(threadId)
                 if self.library?.workspaces?.contains(where: { $0.path == workspace && $0.threads.contains(where: { $0.id == threadId }) }) == true {
                     self.send(["type": "command", "action": "openThread", "path": workspace, "threadId": threadId])
                 }

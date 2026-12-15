@@ -16,7 +16,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  openThreadInVSCode,
+  openNotifiedThread,
   parseNotification,
   postNotification,
   takeNotificationResponse,
@@ -62,7 +62,7 @@ describe("Host test notification", () => {
 
     const threadId = "aabbccdd-1234-4321-1111-aabbccddeeff";
     const request = {
-      action: { kind: "openVSCode", options: { threadId } },
+      action: { kind: "openThread", options: { threadId } },
       actions: [
         { action: { kind: "choice" }, id: "unit", title: "Run unit tests" },
         { action: { kind: "textReply" }, id: "reply", title: "Reply…" },
@@ -124,13 +124,43 @@ describe("Host test notification", () => {
       );
       expect(selected).toMatchObject({ threadId: id, workspace });
     });
-    await openThreadInVSCode({ id, workspace }, state.home);
+    await expect(
+      openNotifiedThread({ id, workspace }, state.home)
+    ).resolves.toStrictEqual({ client: "vscode" });
     expect(execFile).toHaveBeenCalledExactlyOnceWith(
       "/usr/bin/open",
       ["-b", "com.microsoft.VSCode", workspace],
       { timeout: 5000 },
       expect.any(Function)
     );
+  });
+
+  it("links to the native Thread when the latest message came from the app", async () => {
+    const workspace = await realpath(state.home);
+    const threadId = "aabbccdd-1234-4321-1111-aabbccddeeff";
+    const thread = {
+      id: threadId,
+      lastPromptClient: "macos" as const,
+      workspace,
+    };
+    await expect(openNotifiedThread(thread, state.home)).rejects.toThrow(
+      "active Workspace"
+    );
+    const name = `${createHash("sha256").update(workspace).digest("hex")}.json`;
+    await mkdir(path.join(state.home, "workspaces"));
+    await writeFile(
+      path.join(state.home, "workspaces", name),
+      JSON.stringify({
+        path: workspace,
+        status: "active",
+        version: 1,
+        writtenAt: 1,
+      })
+    );
+    await expect(openNotifiedThread(thread, state.home)).resolves.toStrictEqual(
+      { client: "macos", threadId }
+    );
+    expect(execFile).not.toHaveBeenCalled();
   });
 
   it("returns a text response once, by notification ID", async () => {

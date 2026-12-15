@@ -12,6 +12,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 
+import { isThreadClient } from "../../shared/threads/record.js";
 import {
   sourceBranches,
   getGitHubIssueRepository,
@@ -27,6 +28,7 @@ import {
   snapshot,
 } from "./library.js";
 import {
+  openNotifiedThread,
   openThreadInVSCode,
   parseNotification,
   postNotification,
@@ -120,7 +122,7 @@ const notifyThread = async (
   }
   await postNotification({
     ...noticeText[notice],
-    action: { kind: "openVSCode", options: { threadId: id } },
+    action: { kind: "openThread", options: { threadId: id } },
   });
 };
 
@@ -273,6 +275,7 @@ const command = (
   }
   const candidate = "path" in message ? message.path : undefined;
   const threadId = "threadId" in message ? message.threadId : undefined;
+  const client = "client" in message ? message.client : undefined;
   const requestId = "requestId" in message ? message.requestId : undefined;
   const respond = (operation: () => unknown): void => {
     if (typeof requestId !== "string" || requestId.length > 128) {
@@ -513,11 +516,17 @@ const command = (
           !threads ||
           typeof threadId !== "string" ||
           typeof text !== "string" ||
-          text.length > 1_000_000
+          text.length > 1_000_000 ||
+          (client !== undefined && !isThreadClient(client))
         ) {
           throw new TypeError("Invalid Thread prompt request");
         }
-        return await threads.prompt(threadId, text, promptImages(images));
+        return await threads.prompt(
+          threadId,
+          text,
+          promptImages(images),
+          client
+        );
       });
       break;
     }
@@ -581,10 +590,14 @@ const command = (
     }
     case "threadRetry": {
       respond(async () => {
-        if (!threads || typeof threadId !== "string") {
+        if (
+          !threads ||
+          typeof threadId !== "string" ||
+          (client !== undefined && !isThreadClient(client))
+        ) {
           throw new TypeError("Invalid Thread retry request");
         }
-        await threads.retry(threadId);
+        await threads.retry(threadId, client);
         return {};
       });
       break;
@@ -705,13 +718,26 @@ const command = (
       }
       break;
     }
+    case "openNotifiedThread":
     case "openThreadInVSCode": {
+      const routeByClient = message.action === "openNotifiedThread";
       respond(async () => {
-        const thread = threads
-          ?.snapshot()
-          .find((record) => record.id === threadId);
+        const thread =
+          typeof threadId === "string"
+            ? threads
+                ?.snapshot()
+                .find(
+                  (record) => record.id.toLowerCase() === threadId.toLowerCase()
+                )
+            : undefined;
         if (!thread) {
           throw new Error("Thread no longer exists");
+        }
+        if (routeByClient) {
+          return await openNotifiedThread(
+            thread,
+            process.env.MISCHIEF_PROFILE_DB
+          );
         }
         await openThreadInVSCode(thread, process.env.MISCHIEF_PROFILE_DB);
         return {};
