@@ -861,11 +861,17 @@ const command = (
 };
 
 const startDaemon = async (): Promise<void> => {
-  const { shell } = userInfo();
-  if (shell === null || shell.length === 0) {
-    throw new Error("User login shell is unavailable");
+  try {
+    const { shell } = userInfo();
+    if (shell === null || shell.length === 0) {
+      throw new Error("User login shell is unavailable");
+    }
+    Object.assign(process.env, userShellEnvironment(shell, process.env));
+  } catch (error) {
+    process.stderr.write(
+      `Host is using its inherited environment: ${String(error)}\n`
+    );
   }
-  Object.assign(process.env, userShellEnvironment(shell, process.env));
   const socketPath =
     process.env.MISCHIEF_HOST_SOCKET ??
     path.join(homedir(), "Library/Application Support/Mischief/host.sock");

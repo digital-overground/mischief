@@ -553,7 +553,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 
   test(
     "launchd Host survives app Quit and is reused on reopen",
-    { timeout: 20_000 },
+    { timeout: 25_000 },
     async () => {
       const root = await mkdtemp(path.join(tmpdir(), "mischief-launchd-"));
       const label = `works.digitaloverground.mischief.host.test.${process.pid}.${Date.now()}`;
@@ -622,7 +622,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
       };
       try {
         await launchApp();
-        const firstPid = await waitForPid(Date.now() + 5000);
+        const firstPid = await waitForPid(Date.now() + 12_000);
         process.kill(firstPid, 0);
         const installedScript = path.join(root, "Host", "Host.mjs");
         const installedBefore = await stat(installedScript);
@@ -632,6 +632,14 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
         assert.equal(installedAfter.ino, installedBefore.ino);
         const plist = await stat(plistPath);
         assert.equal(plist.mode % 0o1000, 0o600);
+      } catch (error) {
+        const log = await readFile(
+          path.join(root, "Host", "Host.log"),
+          "utf-8"
+        ).catch(() => "");
+        throw new Error(`launchd Host smoke failed: ${log.trim()}`, {
+          cause: error,
+        });
       } finally {
         await stopService(service);
         await rm(root, { force: true, recursive: true });

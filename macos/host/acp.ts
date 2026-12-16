@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -66,19 +66,31 @@ interface HostAuthentication {
   methodId?: string;
 }
 
-export const userShellEnvironment = (
+const readLoginEnvironment = (
   shell: string,
+  flags: string,
   inherited: NodeJS.ProcessEnv
 ): NodeJS.ProcessEnv => {
-  let output: Buffer;
-  try {
-    output = execFileSync(
-      shell,
-      ["-lic", "printf '\\0__MISCHIEF_ENV__\\0'; /usr/bin/env -0"],
-      { env: inherited, maxBuffer: 1_000_000, timeout: 5000 }
+  const {
+    error,
+    signal,
+    status,
+    stdout: output,
+  } = spawnSync(
+    shell,
+    [flags, "printf '\\0__MISCHIEF_ENV__\\0'; /usr/bin/env -0"],
+    {
+      env: inherited,
+      killSignal: "SIGKILL",
+      maxBuffer: 1_000_000,
+      timeout: 5000,
+    }
+  );
+  if (error || status !== 0) {
+    const reason = error && "code" in error ? error.code : (signal ?? status);
+    throw new Error(
+      `Could not load the user shell environment (${String(reason)})`
     );
-  } catch {
-    throw new Error("Could not load the user shell environment");
   }
   const marker = Buffer.from("\0__MISCHIEF_ENV__\0");
   const start = output.indexOf(marker);
@@ -100,6 +112,20 @@ export const userShellEnvironment = (
     throw new Error("User shell did not provide PATH");
   }
   return environment;
+};
+
+export const userShellEnvironment = (
+  shell: string,
+  inherited: NodeJS.ProcessEnv
+): NodeJS.ProcessEnv => {
+  try {
+    return readLoginEnvironment(shell, "-lic", inherited);
+  } catch (error) {
+    process.stderr.write(
+      `Interactive login shell failed: ${String(error)}; trying without interactive startup.\n`
+    );
+    return readLoginEnvironment(shell, "-lc", inherited);
+  }
 };
 
 const MAX_CONTEXT_BYTES = 1_000_000;
