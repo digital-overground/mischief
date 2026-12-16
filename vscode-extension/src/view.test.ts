@@ -1,12 +1,5 @@
 import { readFileSync } from "node:fs";
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -15,10 +8,14 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, test, vi } from "vitest";
 
 import { exec } from "../../shared/projects/exec";
+import {
+  projectSetupInputs,
+  setupCommandHash,
+} from "../../shared/projects/workspace-creation";
+import type { ProjectSetupChoice } from "../../shared/projects/workspace-creation";
 import type { AgentStatus } from "./agents/service";
 import { isNonEmpty } from "./present";
 import { projectsFixture } from "./projects/projects-fixture";
-import { projectSetupInputs, setupCommandHash } from "./projects/setup";
 import { todoExtensionEnabled } from "./setup";
 import { testValue } from "./test-value";
 import { MischiefView } from "./view";
@@ -390,15 +387,21 @@ describe("view provider", () => {
       let receive: ((message: unknown) => void) | undefined;
       const posted: unknown[] = [];
       const starts: unknown[] = [];
+      const submitted: ProjectSetupChoice[] = [];
       const provider = new MischiefView(
         testValue<never>({
-          createWorkspace: async () => {
+          createWorkspace: async (
+            _root: string,
+            _name: string,
+            choice: ProjectSetupChoice
+          ) => {
+            submitted.push(choice);
             const next = workspaces.shift();
             if (next === undefined) {
               throw new Error("No worktree path");
             }
             await mkdir(next);
-            return next;
+            return { path: next, warnings: [] };
           },
           open: async () => await Promise.resolve(snapshot),
           refresh: async () => await Promise.resolve(snapshot),
@@ -528,9 +531,11 @@ describe("view provider", () => {
           workspace: workspacePreview,
         },
       ]);
-      await expect(
-        readFile(path.join(parent, "first", "notes.txt"), "utf-8")
-      ).resolves.toBe("secret");
+      expect(submitted[0]).toStrictEqual({
+        command: "echo local",
+        hashes,
+        selected: ["notes.txt"],
+      });
       const { settings } = await readWorkspaceSettings(root);
       expect(settings["mischief.projectSetup"]).toStrictEqual(defaults);
       expect(settings["mischief.copyIgnoredItems"]).toStrictEqual(["cache/"]);

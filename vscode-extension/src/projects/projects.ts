@@ -3,7 +3,6 @@ import { realpath } from "node:fs/promises";
 import type { ProfileDatabase } from "../../../shared/profile/profile-database";
 import type { WorkspaceLocation } from "../../../shared/profile/profile-files";
 import {
-  createGitWorkspace,
   discoverGitProject,
   getGitHubIssueRepository,
   normalizeGitHubRepository,
@@ -11,11 +10,12 @@ import {
   sourceBranches as listGitSourceBranches,
 } from "../../../shared/projects/git";
 import type { GitSourceBranch } from "../../../shared/projects/git";
+import { createProjectWorkspace } from "../../../shared/projects/workspace-creation";
+import type { ProjectSetupChoice } from "../../../shared/projects/workspace-creation";
 import {
   discoverWorkspaceInventory,
   locateWorkspace,
 } from "../../../shared/projects/workspace-inventory";
-import { normalizeWorkspaceName } from "../../../shared/projects/workspace-kickoff";
 import { workspaceNavigation } from "../../../shared/projects/workspace-navigation";
 import type { ProjectsSnapshot } from "../../../shared/projects/workspace-navigation";
 import { isNonEmpty, isRecord } from "../present";
@@ -180,8 +180,9 @@ export class Projects {
   async createWorkspace(
     projectRoot: string,
     name: string,
+    choice: ProjectSetupChoice,
     sourceRef?: string
-  ): Promise<string> {
+  ): Promise<{ path: string; warnings: string[] }> {
     const root = await realpath(projectRoot);
     const listed = this.database
       .snapshot()
@@ -192,13 +193,9 @@ export class Projects {
     if (!listed) {
       throw new Error("Project is not in Mischief");
     }
-    const branch = normalizeWorkspaceName(name);
-    if (!branch || /[/\\]/u.test(branch)) {
-      throw new Error("Enter a Workspace name without slashes");
-    }
-    const workspace = await createGitWorkspace(root, branch, sourceRef);
-    await this.activate({ path: workspace, projectRoot: root });
-    return workspace;
+    const result = await createProjectWorkspace(root, name, choice, sourceRef);
+    await this.activate({ path: result.path, projectRoot: root });
+    return result;
   }
 
   async remove(folder: string): Promise<ProjectsSnapshot> {
