@@ -593,7 +593,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             .appendingPathComponent("Library/Application Support/Mischief/host.sock").path
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var connection: FileHandle?
-            for _ in 0 ..< 100 {
+            // The Host can try two login shells for up to five seconds each.
+            for _ in 0 ..< 240 {
                 if let opened = try? openHostSocket(socketPath) {
                     connection = opened
                     break

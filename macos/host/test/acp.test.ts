@@ -116,8 +116,24 @@ describe("Host ACP connection", () => {
       PATH: "/custom/bin:/usr/bin",
     });
     expect(() => userShellEnvironment(path.join(root, "missing"), {})).toThrow(
-      "Could not load the user shell environment"
+      "Could not load the user shell environment (ENOENT)"
     );
+  });
+
+  test("uses the non-interactive login environment when interactive startup fails", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-shell-fallback-"));
+    roots.push(root);
+    const shell = path.join(root, "shell");
+    await writeFile(
+      shell,
+      '#!/bin/sh\n[ "$1" = "-lc" ] || exit 9\nexport PATH=/login/bin:/usr/bin\nexec /bin/sh -c "$2"\n',
+      { mode: 0o700 }
+    );
+    expect(
+      userShellEnvironment(shell, { PATH: "/usr/bin:/bin" })
+    ).toMatchObject({
+      PATH: "/login/bin:/usr/bin",
+    });
   });
 
   test("owns Agent sessions and keeps permission requests pending", async () => {
