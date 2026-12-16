@@ -141,6 +141,16 @@ describe("Host Project actions", () => {
     await expect(
       saveProject(project, { ...choice, selected: ["../secret"] })
     ).rejects.toThrow("inputs changed");
+    await rm(path.join(project, ".env"));
+    await expect(saveProject(project, choice)).rejects.toThrow(
+      "inputs changed"
+    );
+    await writeFile(path.join(project, ".env"), "LOCAL_ONLY=1\n");
+    await writeFile(path.join(project, "package.json"), '{"name":"changed"}\n');
+    await expect(
+      projectCreate(project, "Feature One", "main", choice, profile)
+    ).rejects.toThrow("inputs changed");
+    await writeFile(path.join(project, "package.json"), "{}\n");
     await saveProject(project, choice);
     const { settings } = await readWorkspaceSettings(project);
     expect(settings["mischief.copyIgnoredItems"]).toStrictEqual([".env"]);

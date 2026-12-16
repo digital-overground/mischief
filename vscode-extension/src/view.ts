@@ -15,10 +15,7 @@ import type { AgentId } from "./agents/update";
 import type { HostConnectionStatus } from "./host/host-client";
 import { isDefined, isNonEmpty, isNonZero, isRecord } from "./present";
 import type { ProfileDatabase } from "./profile-database/profile-database";
-import {
-  copyIgnoredWorkspaceFiles,
-  ignoredWorkspaceFiles,
-} from "./projects/git";
+import { copyIgnoredWorkspaceFiles } from "./projects/git";
 import {
   issueWorkspaceName,
   normalizeGitHubRepository,
@@ -29,7 +26,14 @@ import type {
   Projects,
   ProjectsSnapshot,
 } from "./projects/projects";
-import { projectSetupInputs, setupCommandHash } from "./projects/setup";
+import {
+  matchesSetupHashes,
+  previewProjectSetup,
+  projectSetupInputs,
+  saveProjectSetup,
+  verifyProjectSetup,
+} from "./projects/setup";
+import type { ProjectSetupChoice } from "./projects/setup";
 import { setTodoExtensionEnabled, todoExtensionEnabled } from "./setup";
 import type { AgentTreeNavigationOptions } from "./threads/acp/models";
 import type { PromptImage } from "./threads/model";
@@ -47,17 +51,11 @@ import {
   ensureWorkspaceColors,
   workspaceWindowColor,
 } from "./workspace-colors";
-import {
-  readWorkspaceSettings,
-  updateWorkspaceSetting,
-} from "./workspace-settings";
 
 const VIEW_ID = "mischief.view";
 const START_WORKSPACES_KEY = "mischief.startWorkspaces";
 // ponytail: one pending Project focus; use request IDs if launches overlap.
 const FOCUS_WORKSPACE_KEY = "mischief.focusWorkspace";
-const COPY_IGNORED_ITEMS_KEY = "mischief.copyIgnoredItems";
-const PROJECT_SETUP_KEY = "mischief.projectSetup";
 
 interface PendingWorkspaceStart {
   path: string;
@@ -66,11 +64,6 @@ interface PendingWorkspaceStart {
   setupInputs?: Record<string, string>;
 }
 
-interface WorkspaceSetupChoice {
-  selected: string[];
-  command: string;
-  hashes: Record<string, string>;
-}
 const DEFAULT_MONO_FONT_FAMILY =
   '"Lilex", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
 type IssueProvider = "GitHub" | "Linear";
@@ -301,7 +294,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
     entries: string[];
     hashes: Record<string, string>;
     creating: boolean;
-    resolve: (choice?: WorkspaceSetupChoice) => void;
+    resolve: (choice?: ProjectSetupChoice) => void;
   };
   private projectsSnapshot: ProjectsSnapshot = {
     navigation: { workspaces: [] },
@@ -655,37 +648,19 @@ export class MischiefView implements vscode.WebviewViewProvider {
     project: string,
     creating: boolean,
     branch?: string
-  ): Promise<WorkspaceSetupChoice | undefined> {
+  ): Promise<ProjectSetupChoice | undefined> {
     if (this.pendingProjectSetup) {
       throw new Error("A setup dialog is already open");
     }
     const root = await realpath(project);
-    const entries = await ignoredWorkspaceFiles(project);
-    const { settings } = await readWorkspaceSettings(project);
-    const saved = settings[COPY_IGNORED_ITEMS_KEY];
-    const setup = settings[PROJECT_SETUP_KEY];
-    const { hashes, suggestions } = await projectSetupInputs(project);
-    const command =
-      isRecord(setup) && typeof setup.command === "string" ? setup.command : "";
-    const review =
-      isRecord(setup) &&
-      (setup.approvedCommandHash !== setupCommandHash(command) ||
-        JSON.stringify(setup.inputHashes) !== JSON.stringify(hashes));
-    const previous = Array.isArray(saved) ? new Set<unknown>(saved) : null;
-    const selected = entries.filter((entry) =>
-      previous
-        ? previous.has(entry)
-        : !entry.endsWith("/") &&
-          !/^(?:\.env(?:\..*)?|\.envrc(?:\.local)?|.*\.xcconfig)$/u.test(
-            entry.split("/").at(-1) ?? ""
-          )
-    );
+    const { command, entries, hashes, review, selected, suggestions } =
+      await previewProjectSetup(root);
     if (!this.view) {
       return undefined;
     }
     const postMessage = this.view.webview.postMessage.bind(this.view.webview);
     // oxlint-disable-next-line promise/avoid-new
-    return await new Promise<WorkspaceSetupChoice | undefined>((resolve) => {
+    return await new Promise<ProjectSetupChoice | undefined>((resolve) => {
       this.pendingProjectSetup = {
         creating,
         entries,
@@ -724,7 +699,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
     sourceRef?: string,
     prompt?: string
   ): Promise<void> {
-    let choice: WorkspaceSetupChoice | undefined;
+    let choice: ProjectSetupChoice | undefined;
     try {
       choice = await this.showProjectSetup(
         projectRoot,
@@ -1194,25 +1169,16 @@ export class MischiefView implements vscode.WebviewViewProvider {
     );
     this.pendingProjectSetup = undefined;
     try {
-      const { hashes } = await projectSetupInputs(pending.project);
-      if (JSON.stringify(hashes) !== JSON.stringify(pending.hashes)) {
-        throw new Error(
-          "Project settings inputs changed while reviewing; reopen Project Settings"
-        );
-      }
-      if (!pending.creating) {
-        await updateWorkspaceSetting(pending.project, PROJECT_SETUP_KEY, {
-          approvedCommandHash: setupCommandHash(data.command),
-          command: data.command,
-          inputHashes: hashes,
-        });
-        await updateWorkspaceSetting(
-          pending.project,
-          COPY_IGNORED_ITEMS_KEY,
-          selected
-        );
-      }
-      pending.resolve({ command: data.command, hashes, selected });
+      const choice = {
+        command: data.command,
+        hashes: pending.hashes,
+        selected,
+      };
+      await (pending.creating ? verifyProjectSetup : saveProjectSetup)(
+        pending.project,
+        choice
+      );
+      pending.resolve(choice);
     } catch (error) {
       pending.resolve();
       throw error;
@@ -1605,8 +1571,8 @@ export class MischiefView implements vscode.WebviewViewProvider {
           ? await projectSetupInputs(projectRoot)
           : { hashes: undefined };
         if (
-          start.setupInputs !== undefined &&
-          JSON.stringify(start.setupInputs) === JSON.stringify(hashes)
+          hashes !== undefined &&
+          matchesSetupHashes(start.setupInputs, hashes)
         ) {
           const terminal = vscode.window.createTerminal({
             cwd: workspace.path,
