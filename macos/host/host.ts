@@ -32,6 +32,7 @@ import {
   openThreadInVSCode,
   parseNotification,
   postNotification,
+  postThreadNotification,
   takeNotificationResponse,
 } from "./notification.js";
 import { writeClient } from "./output.js";
@@ -94,36 +95,19 @@ const state = (): void => {
   send({ badge, pid: process.pid, type: "state", view });
 };
 
-const noticeText = {
-  completed: {
-    message: "Open the Thread to see the result.",
-    reason: "Agent finished",
-  },
-  error: {
-    message: "Open the Thread to review the error.",
-    reason: "Agent failed",
-  },
-  waiting: {
-    message: "Open the Thread to respond.",
-    reason: "Agent needs input",
-  },
-} satisfies Record<ThreadNotice, { message: string; reason: string }>;
-
 const notifyThread = async (
   notice: ThreadNotice,
-  { id, workspace }: { id: string; workspace: string }
+  { id, name, workspace }: { id: string; name: string; workspace: string },
+  preview?: string
 ): Promise<void> => {
   if (process.env.MISCHIEF_DISABLE_THREAD_NOTIFICATIONS === "1") {
     return;
   }
   const library = await snapshot(process.env.MISCHIEF_PROFILE_DB);
-  if (!library.workspaces.some((item) => item.path === workspace)) {
-    return;
+  const location = library.workspaces.find((item) => item.path === workspace);
+  if (location) {
+    await postThreadNotification(notice, { id, name }, location, preview);
   }
-  await postNotification({
-    ...noticeText[notice],
-    action: { kind: "openThread", options: { threadId: id } },
-  });
 };
 
 const refresh = async (): Promise<void> => {
@@ -820,8 +804,8 @@ const startDaemon = async (): Promise<void> => {
         send(event);
         void refresh();
       },
-      (notice, thread) => {
-        notifyThread(notice, thread).catch((error: unknown) => {
+      (notice, thread, preview) => {
+        notifyThread(notice, thread, preview).catch((error: unknown) => {
           process.stderr.write(
             `Could not notify for Thread ${thread.id}: ${String(error)}\n`
           );

@@ -20,6 +20,7 @@ import {
   parseNotification,
   postNotification,
   takeNotificationResponse,
+  threadNotification,
 } from "../notification.js";
 
 const state = vi.hoisted(() => ({ home: "" }));
@@ -161,6 +162,41 @@ describe("Host test notification", () => {
       { client: "macos", threadId }
     );
     expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it("formats a Git notification with a branch and compact three-line preview", () => {
+    const threadId = "aabbccdd-1234-4321-1111-aabbccddeeff";
+    const notice = threadNotification(
+      "completed",
+      { id: threadId, name: "A".repeat(60) },
+      {
+        branch: "feat/invoice-numbers-in-header",
+        name: "checkout",
+        projectRoot: "/repo/Billing",
+      },
+      ` Export passed.\n\t${"✅".repeat(130)}`
+    );
+    expect(notice).toStrictEqual({
+      action: { kind: "openThread", options: { threadId } },
+      message: `📁 Billing - feat/invoice-numbers-in-header\n🧵 ${"A".repeat(47)}…\n🤖 Export passed. ${"✅".repeat(104)}…`,
+      reason: "✅ Agent Completed",
+    });
+  });
+
+  it("falls back to the worktree folder when detached and shows a question when waiting", () => {
+    const notice = threadNotification(
+      "waiting",
+      { id: "thread", name: "Review export" },
+      {
+        name: "checkout",
+        projectRoot: "/repo/Billing",
+      },
+      "Which export should I update?"
+    );
+    expect(notice.message).toBe(
+      "📁 Billing - checkout\n🧵 Review export\n🤖 Which export should I update?"
+    );
+    expect(notice.reason).toBe("❓ Agent Needs Input");
   });
 
   it("returns a text response once, by notification ID", async () => {

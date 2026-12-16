@@ -717,6 +717,7 @@ describe("Host Threads", () => {
       deferred<"completed">(),
     ] as const;
     const notices: ThreadNotice[] = [];
+    const previews: (string | undefined)[] = [];
     let started = 0;
     const threads = await HostThreads.open(
       root,
@@ -740,28 +741,42 @@ describe("Host Threads", () => {
         },
       },
       () => {},
-      (notice) => {
+      (notice, _thread, preview) => {
         notices.push(notice);
+        previews.push(preview);
       }
     );
+    const chunk = (messageId: string, text: string): void => {
+      threads.event({
+        agentId: "magpi-acp",
+        sessionId: "session-1",
+        type: "acpUpdate",
+        update: {
+          content: { text, type: "text" },
+          messageId,
+          sessionUpdate: "agent_message_chunk",
+        },
+      });
+    };
     const created = await threads.create("magpi-acp", "/workspace");
     expect(notices).toStrictEqual([]);
     await threads.prompt(created.id, "Needs permission");
     await vi.waitFor(() => {
       expect(started).toBe(1);
     });
-    const permission = {
+    const question = {
       agentId: "magpi-acp",
-      interactionId: "permission-1",
+      interactionId: "question-1",
       request: {
-        options: [],
+        message: "Which export?",
+        mode: "form" as const,
+        requestedSchema: { properties: {}, type: "object" as const },
         sessionId: "session-1",
-        toolCall: { toolCallId: "tool-1" },
       },
-      type: "acpPermission" as const,
+      type: "acpElicitation" as const,
     };
-    threads.event(permission);
-    threads.event(permission);
+    threads.event(question);
+    threads.event(question);
     expect(notices).toStrictEqual(["waiting"]);
     turns[0].resolve(new Error("Agent lost connection"));
     await vi.waitFor(() => {
@@ -776,15 +791,23 @@ describe("Host Threads", () => {
     } finally {
       store.close();
     }
+    await vi.waitFor(() => {
+      expect(started).toBe(2);
+    });
+    chunk("first", "Earlier turn");
     turns[1].resolve("completed");
     await vi.waitFor(() => {
       expect(started).toBe(3);
     });
     expect(notices).toStrictEqual(["waiting", "error"]);
+    chunk("progress", "Intermediate update");
+    chunk("last", "Export ");
+    chunk("last", "passed.");
     turns[2].resolve("completed");
     await vi.waitFor(() => {
       expect(notices).toStrictEqual(["waiting", "error", "completed"]);
     });
+    expect(previews).toStrictEqual(["Which export?", "", "Export passed."]);
   });
 
   test("runs queued prompts in order and returns queued text on cancel", async () => {

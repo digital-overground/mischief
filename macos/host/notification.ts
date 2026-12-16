@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 
 import type { ThreadData } from "../../shared/threads/record.js";
 import { selectThread, snapshot } from "./library.js";
+import type { ThreadNotice } from "./threads.js";
 
 // oxlint-disable-next-line typescript/strict-void-return -- execFile provides a custom promisified implementation.
 const run = promisify(execFile);
@@ -25,6 +26,56 @@ export interface NotificationRequest {
   action: Exclude<NotificationAction, { kind: "choice" | "textReply" }>;
   actions?: NotificationChoice[];
 }
+
+const noticeCopy = {
+  completed: {
+    fallback: "Open the Thread to see the result.",
+    reason: "✅ Agent Completed",
+  },
+  error: {
+    fallback: "Open the Thread to review the error.",
+    reason: "❌ Agent Errored",
+  },
+  waiting: {
+    fallback: "Open the Thread to respond.",
+    reason: "❓ Agent Needs Input",
+  },
+} satisfies Record<ThreadNotice, { fallback: string; reason: string }>;
+
+const graphemes = new Intl.Segmenter();
+const shortenLine = (text: string, maximum: number): string => {
+  const line = text.replaceAll(/\s+/gu, " ").trim();
+  if (line.length <= maximum) {
+    return line;
+  }
+  let end = 0;
+  for (const { segment } of graphemes.segment(line)) {
+    if (end + segment.length >= maximum) {
+      break;
+    }
+    end += segment.length;
+  }
+  return `${line.slice(0, end).trimEnd()}…`;
+};
+
+export const threadNotification = (
+  notice: ThreadNotice,
+  thread: Pick<ThreadData, "id" | "name">,
+  workspace: { name: string; projectRoot: string | null; branch?: string },
+  preview?: string
+): NotificationRequest => {
+  const { branch, name, projectRoot } = workspace;
+  const location =
+    projectRoot === null
+      ? shortenLine(name, 45)
+      : `${shortenLine(path.basename(projectRoot), 28)} - ${shortenLine(branch === undefined || branch === "" ? name : branch, 45)}`;
+  const { fallback, reason } = noticeCopy[notice];
+  return {
+    action: { kind: "openThread", options: { threadId: thread.id } },
+    message: `📁 ${location}\n🧵 ${shortenLine(thread.name, 48)}\n🤖 ${shortenLine(preview ?? "", 120) || fallback}`,
+    reason,
+  };
+};
 
 interface NotificationChoice {
   id: string;
@@ -161,6 +212,25 @@ export const postNotification = async (
     throw error;
   }
   return id;
+};
+
+export const postThreadNotification = async (
+  notice: ThreadNotice,
+  thread: Pick<ThreadData, "id" | "name">,
+  workspace: { name: string; path: string; projectRoot: string | null },
+  preview?: string
+): Promise<void> => {
+  let branch: string | undefined;
+  if (workspace.projectRoot !== null) {
+    const output = await run("git", ["branch", "--show-current"], {
+      cwd: workspace.path,
+      timeout: 1500,
+    }).catch(() => ({ stdout: "" }));
+    branch = output.stdout.trim();
+  }
+  await postNotification(
+    threadNotification(notice, thread, { ...workspace, branch }, preview)
+  );
 };
 
 export const openThreadInVSCode = async (

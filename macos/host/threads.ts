@@ -85,7 +85,8 @@ interface HostThreadAcp {
 export type ThreadNotice = "waiting" | "error" | "completed";
 type NotifyThread = (
   notice: ThreadNotice,
-  thread: Pick<HostThreadRecord, "id" | "workspace">
+  thread: Pick<HostThreadRecord, "id" | "name" | "workspace">,
+  preview?: string
 ) => void;
 
 /** Owns durable Thread identity and maps it to the Host's ACP sessions. */
@@ -531,7 +532,9 @@ export class HostThreads {
     ) {
       this.update(
         record,
-        event.type === "acpInteractionResolved" ? "running" : "waiting"
+        event.type === "acpInteractionResolved" ? "running" : "waiting",
+        undefined,
+        event.type === "acpElicitation" ? event.request.message : undefined
       ).catch((error: unknown) => {
         this.emit({
           message: String(error),
@@ -682,6 +685,29 @@ export class HostThreads {
     }
   }
 
+  private responsePreview(threadId: string, start: number): string {
+    const transcript = this.transcripts.get(threadId) ?? [];
+    let text = "";
+    let messageId: string | undefined;
+    for (let index = start; index < transcript.length; index += 1) {
+      const event = transcript[index];
+      if (
+        event?.type !== "acpUpdate" ||
+        event.update.sessionUpdate !== "agent_message_chunk" ||
+        event.update.content.type !== "text"
+      ) {
+        continue;
+      }
+      const next = event.update.messageId;
+      if (next !== undefined && messageId !== undefined && next !== messageId) {
+        text = "";
+      }
+      messageId = next ?? messageId;
+      text += event.update.content.text.slice(0, 512 - text.length);
+    }
+    return text;
+  }
+
   private async runQueue(record: HostThreadRecord): Promise<void> {
     if (this.active.has(record.id)) {
       return;
@@ -691,8 +717,10 @@ export class HostThreads {
     try {
       let prompt: QueuedPrompt | undefined;
       let completed = false;
+      let transcriptStart = 0;
       [prompt] = queue;
       while (prompt !== undefined) {
+        let prompting = false;
         try {
           let { sessionId } = record;
           if (sessionId === undefined) {
@@ -713,6 +741,8 @@ export class HostThreads {
           if (this.cancelled.delete(record.id)) {
             stopReason = "cancelled";
           } else {
+            transcriptStart = this.transcripts.get(record.id)?.length ?? 0;
+            prompting = true;
             stopReason = await this.acp.prompt(
               record.agentId,
               sessionId,
@@ -747,7 +777,14 @@ export class HostThreads {
             error instanceof Error ? error.message : String(error);
           record.retryText = prompt.text;
           record.retryHasImages = prompt.images.length > 0;
-          await this.update(record, "error", message);
+          await this.update(
+            record,
+            "error",
+            message,
+            prompting
+              ? this.responsePreview(record.id, transcriptStart)
+              : undefined
+          );
           this.emit({
             message,
             promptId: prompt.id,
@@ -760,7 +797,11 @@ export class HostThreads {
       }
       await this.update(record, "idle");
       if (completed && queue.length === 0) {
-        this.notify?.("completed", record);
+        this.notify?.(
+          "completed",
+          record,
+          this.responsePreview(record.id, transcriptStart)
+        );
       }
       void this.refreshTitle(record);
     } finally {
@@ -806,7 +847,8 @@ export class HostThreads {
   private async update(
     record: HostThreadRecord,
     status: HostThreadRecord["status"],
-    error?: string
+    error?: string,
+    preview?: string
   ): Promise<void> {
     const changed = record.status !== status;
     record.status = status;
@@ -820,7 +862,7 @@ export class HostThreads {
     this.store.save(record);
     this.changed();
     if (changed && (status === "waiting" || status === "error")) {
-      this.notify?.(status, record);
+      this.notify?.(status, record, preview);
     }
   }
 
