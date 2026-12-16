@@ -810,8 +810,9 @@ const requestForm = document.querySelector("#interaction-form");
 check(
   requestQuestion !== null &&
     requestForm !== null &&
-    requestQuestion.closest(".mac-elicitation") ===
-      requestForm.closest(".mac-elicitation") &&
+    requestQuestion.closest(".thread-elicitation") !== null &&
+    requestQuestion.closest(".thread-elicitation") ===
+      requestForm.closest(".thread-elicitation") &&
     requestQuestion.closest(".mac-transcript") === null &&
     requestForm.getBoundingClientRect().top -
       requestQuestion.getBoundingClientRect().bottom <

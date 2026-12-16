@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
-import { elicitationRequest, translateSessionUpdate } from "./acp";
+import { elicitationInteraction } from "../../../../shared/acp/interactions";
+import { translateSessionUpdate } from "./acp";
 import {
   BRANCH_SUMMARY_CAPABILITY,
   COMMAND_SOURCE_META,
@@ -10,7 +11,7 @@ import {
 describe("ACP adapter", () => {
   test("translates standard elicitation choice descriptions", () => {
     expect(
-      elicitationRequest({
+      elicitationInteraction("question", {
         message: "Choose a mode",
         mode: "form",
         requestedSchema: {
@@ -56,13 +57,15 @@ describe("ACP adapter", () => {
           type: "select",
         },
       ],
+      id: "question",
+      kind: "elicitation",
       message: "Choose a mode",
     });
   });
 
   test("rejects unknown elicitation property types", () => {
     expect(() =>
-      elicitationRequest({
+      elicitationInteraction("question", {
         message: "Future input",
         mode: "form",
         requestedSchema: {

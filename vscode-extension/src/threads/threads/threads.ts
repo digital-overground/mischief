@@ -3,9 +3,16 @@ import { randomUUID } from "node:crypto";
 import type { ProfileDatabase } from "../../../../shared/profile/profile-database";
 import { isThreadData } from "../../../../shared/threads/record";
 import type { ThreadData } from "../../../../shared/threads/record";
+import {
+  ThreadInbox,
+  reconcileSelection,
+  threadSummary,
+  workspaceSelection,
+  workspaceThreads,
+} from "../../../../shared/webview/thread/client";
 import type { AgentId } from "../../agents/update";
 import type { HostEvent } from "../../host/host-client";
-import { isDefined, isNonEmpty, isNonZero } from "../../present";
+import { isDefined, isNonEmpty } from "../../present";
 import type {
   AgentSessionOperations,
   AgentTreeNavigationOptions,
@@ -27,8 +34,6 @@ import type {
 } from "../model";
 import type {
   ThreadDetail,
-  ThreadHistoryEntry,
-  ThreadIndicator,
   ThreadInteraction,
   ThreadInteractionResponse,
   ThreadSessionOperation,
@@ -40,25 +45,6 @@ import type {
 import { archiveCompletedPlan, reduceTranscript } from "./transcript";
 
 const STREAMING_IDLE_MS = 300;
-
-const indicatorFor = (
-  status: ThreadStatus,
-  unread: boolean
-): ThreadIndicator => {
-  if (status === "running") {
-    return "active";
-  }
-  if (status === "waiting") {
-    return "waiting";
-  }
-  if (status === "error") {
-    return "error";
-  }
-  return unread ? "completed" : "idle";
-};
-
-const indicatorNeedsAttention = (indicator: ThreadIndicator): boolean =>
-  indicator === "waiting" || indicator === "completed" || indicator === "error";
 
 const agentAuthentication = (
   error: unknown
@@ -96,7 +82,6 @@ interface Runtime {
   loadingOlder?: boolean;
   commands: ThreadCommand[];
   configOptions: ThreadConfigOption[];
-  drafts: string[];
   pending: {
     id: string;
     text: string;
@@ -160,10 +145,7 @@ export class Threads {
   private selectionSync = Promise.resolve();
   private lastFocusRequest?: string;
   private readonly runtimes = new Map<string, Runtime>();
-  private readonly hostSteering = new Map<
-    string,
-    { id: string; text: string }[]
-  >();
+  private readonly inbox = new ThreadInbox();
   private readonly listeners = new Set<(change?: ThreadsChange) => void>();
   private readonly stopDatabaseListener: () => void;
   private readonly stopHostListener: () => void;
@@ -233,15 +215,21 @@ export class Threads {
             !incoming.some((entry) => entry.id === record.id)
         ),
       ];
-      if (isNonEmpty(this.selectedId) && !this.findRecord(this.selectedId)) {
-        this.runtimes.get(this.selectedId)?.connection.dispose();
-        this.runtimes.delete(this.selectedId);
-        const [next] = this.records();
-        this.selectedId = next?.id;
-        this.viewedId = this.selectedId;
-        this.draft = !isDefined(next);
-        if (isDefined(next)) {
-          void this.load(next);
+      if (isNonEmpty(this.selectedId)) {
+        const selected = reconcileSelection(
+          this.selectedId,
+          previous.get(this.selectedId),
+          this.stored
+        );
+        if (selected !== this.selectedId) {
+          this.runtimes.get(this.selectedId)?.connection.dispose();
+          this.runtimes.delete(this.selectedId);
+          this.selectedId = selected;
+          this.viewedId = selected;
+          this.draft = selected === undefined;
+          if (selected !== undefined) {
+            void this.load(this.requireRecord(selected));
+          }
         }
       }
       this.queueSelectionSync(true);
@@ -254,50 +242,23 @@ export class Threads {
       this.resetHostTranscripts();
       return;
     }
-    if (event.type === "threadQueuesReset") {
-      this.hostSteering.clear();
+    const { threadId } = event;
+    if (
+      event.type === "threadQueueCleared" &&
+      (typeof threadId !== "string" ||
+        !isNonEmpty(this.workspace) ||
+        this.findRecord(threadId)?.workspace !== this.workspace)
+    ) {
+      return;
+    }
+    if (this.inbox.receive(event, "vscode")) {
       this.emit();
       return;
     }
-    if (typeof event.threadId !== "string") {
+    if (typeof threadId !== "string") {
       return;
     }
-    const { threadId } = event;
-    if (event.type === "threadQueue" && Array.isArray(event.prompts)) {
-      const prompts: unknown[] = event.prompts;
-      this.hostSteering.set(
-        threadId,
-        prompts.flatMap((prompt) =>
-          typeof prompt === "object" &&
-          prompt !== null &&
-          "id" in prompt &&
-          typeof prompt.id === "string" &&
-          "text" in prompt &&
-          typeof prompt.text === "string" &&
-          "position" in prompt &&
-          typeof prompt.position === "number" &&
-          prompt.position > 1
-            ? [{ id: prompt.id, text: prompt.text }]
-            : []
-        )
-      );
-    } else if (
-      event.type === "threadQueueCleared" &&
-      event.client === "vscode" &&
-      Array.isArray(event.drafts)
-    ) {
-      const record = this.findRecord(threadId);
-      if (record?.workspace !== this.workspace || !record) {
-        return;
-      }
-      const drafts: unknown[] = event.drafts;
-      this.runtime(record).drafts.push(
-        ...drafts.filter(
-          (draft): draft is string =>
-            typeof draft === "string" && draft.length > 0
-        )
-      );
-    } else if (
+    if (
       event.type === "threadPromptComplete" ||
       event.type === "threadPromptError"
     ) {
@@ -314,8 +275,6 @@ export class Threads {
         archiveCompletedPlan(runtime.items);
         record.unread = this.viewedId !== threadId;
       }
-    } else if (event.type === "threadRemoved") {
-      this.hostSteering.delete(threadId);
     } else {
       return;
     }
@@ -344,14 +303,14 @@ export class Threads {
     this.draftAgentExplicit = false;
     this.workspace = workspace;
     this.viewedId = undefined;
-    const records = this.records();
     const selection = this.database
       .snapshot()
       .selections.find((candidate) => candidate.workspace === workspace);
-    const selected = selection?.threadId;
-    this.selectedId = records.some((record) => record.id === selected)
-      ? selected
-      : records[0]?.id;
+    this.selectedId = workspaceSelection(
+      this.stored,
+      workspace,
+      selection?.threadId
+    )?.id;
     this.draft = !isNonEmpty(this.selectedId);
     this.queueSelectionSync(true);
     if (isNonEmpty(this.selectedId)) {
@@ -366,109 +325,6 @@ export class Threads {
     return () => {
       this.listeners.delete(listener);
     };
-  }
-
-  async history(agentId: AgentId): Promise<ThreadHistoryEntry[]> {
-    const { workspace } = this;
-    if (!isNonEmpty(workspace)) {
-      return [];
-    }
-    const connection = this.createConnection(
-      {
-        elicitation: async () => {
-          await Promise.resolve();
-          return { action: "cancel" };
-        },
-        error: () => {
-          // History does not retain live connection errors.
-        },
-        permission: async () => {
-          await Promise.resolve();
-          return { cancelled: true };
-        },
-        update: () => {
-          // History does not consume live session updates.
-        },
-      },
-      agentId
-    );
-    try {
-      const registered = new Set(
-        this.stored.flatMap((record) =>
-          record.workspace === workspace &&
-          record.agentId === agentId &&
-          isNonEmpty(record.sessionId)
-            ? [record.sessionId]
-            : []
-        )
-      );
-      const history = await connection.history(workspace);
-      return history
-        .filter(
-          (entry) => entry.cwd === workspace && !registered.has(entry.sessionId)
-        )
-        .map((entry) => ({
-          ...(isNonEmpty(entry.preview) && entry.previewRole
-            ? { preview: entry.preview, previewRole: entry.previewRole }
-            : {}),
-          agentId,
-          sessionId: entry.sessionId,
-          title:
-            entry.title !== undefined && entry.title.trim().length > 0
-              ? entry.title.trim()
-              : "Untitled Thread",
-          ...(isNonEmpty(entry.updatedAt)
-            ? { updatedAt: entry.updatedAt }
-            : {}),
-        }))
-        .toSorted((left, right) => {
-          if (!isNonEmpty(left.updatedAt)) {
-            return isNonEmpty(right.updatedAt) ? 1 : 0;
-          }
-          return isNonEmpty(right.updatedAt)
-            ? right.updatedAt.localeCompare(left.updatedAt)
-            : -1;
-        });
-    } finally {
-      connection.dispose();
-    }
-  }
-
-  async reopen(entry: ThreadHistoryEntry): Promise<void> {
-    const { workspace } = this;
-    const { agentId } = entry;
-    if (!isNonEmpty(workspace)) {
-      return;
-    }
-    const existing = this.stored.find(
-      (record) =>
-        record.workspace === workspace &&
-        record.agentId === agentId &&
-        record.sessionId === entry.sessionId
-    );
-    if (existing) {
-      await this.select(existing.id);
-      return;
-    }
-    const now = new Date().toISOString();
-    const record: StoredThread = {
-      agentId,
-      createdAt: now,
-      id: randomUUID(),
-      name: entry.title,
-      owner: "host",
-      sessionId: entry.sessionId,
-      status: "idle",
-      updatedAt: entry.updatedAt ?? now,
-      workspace,
-    };
-    this.stored.unshift(record);
-    this.selectedId = record.id;
-    this.viewedId = record.id;
-    this.draft = false;
-    await this.register(record);
-    await this.load(record);
-    this.emit();
   }
 
   selectDraftAgent(agentId: AgentId): void {
@@ -1018,7 +874,7 @@ export class Threads {
       await runtime.connection.stop();
       return;
     }
-    await Threads.cancelRuntime(record, runtime);
+    await this.cancelRuntime(record, runtime);
     this.emit();
   }
 
@@ -1073,7 +929,7 @@ export class Threads {
         await this.selectThread(fork.workspace, fork.id);
       }
       await this.load(fork);
-      this.runtimes.get(fork.id)?.drafts.push(text);
+      this.inbox.stage(fork.id, text);
     } finally {
       runtime.sessionOperation = undefined;
       this.emit();
@@ -1160,7 +1016,7 @@ export class Threads {
       record.authentication = undefined;
       await this.reload(record, runtime);
       if (role === "user" && isNonEmpty(result.draft)) {
-        runtime.drafts.push(result.draft);
+        this.inbox.stage(record.id, result.draft);
       }
     } finally {
       runtime.sessionOperation = undefined;
@@ -1181,7 +1037,7 @@ export class Threads {
         }
         runtime.closing = true;
         runtime.connection.dispose();
-        await Threads.cancelRuntime(record, runtime, false);
+        await this.cancelRuntime(record, runtime, false);
         this.runtimes.delete(record.id);
       })
     );
@@ -1216,20 +1072,20 @@ export class Threads {
     if (!isNonEmpty(this.workspace)) {
       return;
     }
-    const runtime = isNonEmpty(this.selectedId)
-      ? this.runtimes.get(this.selectedId)
-      : undefined;
-    (runtime?.drafts ?? this.draftMessages).push(text);
+    if (isNonEmpty(this.selectedId)) {
+      this.inbox.stage(this.selectedId, text);
+    } else {
+      this.draftMessages.push(text);
+    }
     this.emit();
   }
 
-  consumeDrafts(): void {
-    const runtime = isNonEmpty(this.selectedId)
-      ? this.runtimes.get(this.selectedId)
-      : undefined;
-    if (runtime && isNonZero(runtime.drafts.length)) {
-      runtime.drafts = [];
-    } else if (isNonZero(this.draftMessages.length)) {
+  consumeDrafts(threadId: string | null = this.selectedId ?? null): void {
+    if (threadId !== null) {
+      if (!this.inbox.consume(threadId)) {
+        return;
+      }
+    } else if (this.draftMessages.length > 0) {
       this.draftMessages = [];
     } else {
       return;
@@ -1244,19 +1100,13 @@ export class Threads {
           left.workspace.localeCompare(right.workspace) ||
           right.createdAt.localeCompare(left.createdAt)
       )
-      .map((record) => {
-        const status = this.runtimes.get(record.id)?.status ?? record.status;
-        const indicator = indicatorFor(status, Boolean(record.unread));
-        return {
-          agentId: record.agentId,
-          id: record.id,
-          indicator,
-          name: record.name,
-          needsAttention: indicatorNeedsAttention(indicator),
-          updatedAt: record.updatedAt,
-          workspace: record.workspace,
-        };
-      });
+      .map((record) =>
+        threadSummary(
+          record,
+          record.workspace,
+          this.runtimes.get(record.id)?.status
+        )
+      );
     const selected = this.selectedDetail();
     return {
       ...(isNonEmpty(this.workspace) ? { workspace: this.workspace } : {}),
@@ -1309,7 +1159,7 @@ export class Threads {
       commands: runtime?.commands ?? [],
       configOptions: runtime?.configOptions ?? [],
       ...(isNonEmpty(record.error) ? { error: record.error } : {}),
-      drafts: runtime?.drafts ?? [],
+      drafts: this.inbox.staged(record.id),
       ...(runtime?.operations.forkMessage === true
         ? { forkSupported: true }
         : {}),
@@ -1327,7 +1177,7 @@ export class Threads {
       name: record.name,
       status: runtime?.status ?? record.status,
       steering:
-        this.hostSteering.get(record.id) ??
+        this.inbox.queued(record.id) ??
         runtime?.pending.slice(1).map(({ id, text }) => ({ id, text })) ??
         [],
       streaming: Boolean(runtime?.streaming),
@@ -1358,7 +1208,7 @@ export class Threads {
     }, STREAMING_IDLE_MS);
   }
 
-  private static async cancelRuntime(
+  private async cancelRuntime(
     record: StoredThread,
     runtime: Runtime,
     sendAgentCancel = true
@@ -1382,7 +1232,9 @@ export class Threads {
     runtime.interaction = undefined;
 
     const [active, ...queued] = runtime.pending;
-    runtime.drafts.push(...queued.map((prompt) => prompt.text));
+    if (queued.length > 0) {
+      this.inbox.stage(record.id, ...queued.map((prompt) => prompt.text));
+    }
     const queuedIds = new Set(queued.map((prompt) => prompt.id));
     runtime.items = runtime.items.filter((item) => !queuedIds.has(item.id));
     runtime.pending = isDefined(active) ? [active] : [];
@@ -1532,7 +1384,6 @@ export class Threads {
         record.agentId,
         { owner: "host", threadId: record.id }
       ),
-      drafts: [],
       items: [],
       operations: {
         branchSummary: false,
@@ -1728,9 +1579,7 @@ export class Threads {
   }
 
   private records(): StoredThread[] {
-    return this.stored
-      .filter((record) => record.workspace === this.workspace)
-      .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return workspaceThreads(this.stored, this.workspace);
   }
 
   private findRecord(id: string): StoredThread | undefined {

@@ -1,6 +1,6 @@
 import type { AvailableCommand, SessionUpdate } from "@agentclientprotocol/sdk";
 
-import type { AgentHistoryEntry, ThreadCommand } from "../model";
+import type { ThreadCommand } from "../model";
 
 export interface AgentSessionOperations {
   branchSummary: boolean;
@@ -17,9 +17,6 @@ export interface AcpExtension {
   command?: (
     command: AvailableCommand
   ) => Partial<Pick<ThreadCommand, "skill" | "source">>;
-  sessionPreview?: (
-    meta: Record<string, unknown> | null | undefined
-  ) => Pick<AgentHistoryEntry, "preview" | "previewRole">;
 }
 
 export interface AgentTreeNavigationOptions {

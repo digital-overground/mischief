@@ -921,7 +921,7 @@ describe("view provider", () => {
       action: "projectBranches",
       fields: { project: "/project" },
       requestId: 1,
-      type: "workspaceWorkflowLookup",
+      type: "workflowRequest",
     });
     await vi.waitFor(() => {
       expect(postMessage).toHaveBeenCalledWith({
@@ -930,7 +930,7 @@ describe("view provider", () => {
       });
       expect(postMessage).toHaveBeenCalledWith({
         requestId: 1,
-        type: "workspaceWorkflowResult",
+        type: "workflowResult",
         value: branches,
       });
     });
@@ -941,91 +941,31 @@ describe("view provider", () => {
     expect(vscode.showInputBox).not.toHaveBeenCalled();
   });
 
-  test("shows inactive Thread history with compact times and reopens the selection", async () => {
+  test("scopes shared Thread History lookups and adoption to this editor Workspace", async () => {
+    const request = vi.fn<
+      (action: string, fields: Record<string, unknown>) => Promise<unknown>
+    >(
+      async (action, fields) =>
+        await Promise.resolve(
+          action === "threadAdopt" ? { id: fields.threadId } : []
+        )
+    );
+    const postMessage = vi.fn<(message: unknown) => void>();
+    const select = vi.fn<(id: string) => Promise<void>>();
     let receive: ((message: unknown) => void) | undefined;
-    const now = new Date("2026-09-16T12:00:00.000Z");
-    vi.useFakeTimers();
-    vi.setSystemTime(now);
-    const entries = [
-      {
-        preview: "Fix the login cache",
-        previewRole: "user" as const,
-        sessionId: "now",
-        title: "Now",
-        updatedAt: now.toISOString(),
-      },
-      {
-        sessionId: "minutes",
-        title: "Minutes",
-        updatedAt: "2026-09-16T11:47:00.000Z",
-      },
-      {
-        sessionId: "hours",
-        title: "Hours",
-        updatedAt: "2026-09-16T10:00:00.000Z",
-      },
-      {
-        sessionId: "days",
-        title: "Days",
-        updatedAt: "2026-09-12T12:00:00.000Z",
-      },
-      {
-        sessionId: "five-days",
-        title: "Five days",
-        updatedAt: "2026-09-11T12:00:00.000Z",
-      },
-      {
-        sessionId: "date",
-        title: "Date",
-        updatedAt: "2026-09-10T12:00:00.000Z",
-      },
-      { sessionId: "unknown", title: "Unknown" },
-    ];
-    const history = vi
-      .fn<() => Promise<typeof entries>>()
-      .mockResolvedValueOnce(entries)
-      .mockResolvedValueOnce(entries)
-      .mockResolvedValueOnce([]);
-    const reopen = vi.fn<() => Promise<void>>(async () => {
-      await Promise.resolve();
-    });
-    const loadingPicker = {
-      busy: false,
-      dispose: vi.fn<() => void>(),
-      hide: vi.fn<() => void>(),
-      onDidHide: vi.fn<(_listener: () => void) => { dispose: () => void }>(
-        () => ({ dispose: vi.fn<() => void>() })
-      ),
-      placeholder: "",
-      show: vi.fn<() => void>(),
-      title: "",
-    };
-    vscode.createQuickPick.mockReset().mockReturnValue(loadingPicker);
-    vscode.showInformationMessage.mockClear();
-    vscode.showQuickPick
-      .mockReset()
-      .mockResolvedValueOnce(null)
-      .mockImplementationOnce(async (items: unknown) => {
-        await Promise.resolve();
-        return testValue<unknown[]>(items)[1];
-      });
     const provider = new MischiefView(
+      testValue<never>({}),
       testValue<never>({
-        open: async () => {
-          await Promise.resolve();
-          return projectsFixture({ projects: [], ungrouped: [] });
-        },
-      }),
-      testValue<never>({
-        history,
         onChange: vi.fn<() => void>(),
-        preferredAgentId: () => "magpi-acp",
-        reopen,
+        select,
         snapshot: () => ({ threads: [], workspace: "/workspace" }),
       }),
       testValue<never>({ fsPath: process.cwd() }),
       testValue<never>({ get: (_key: string, fallback: unknown) => fallback }),
-      testValue<never>(profileDatabase())
+      testValue<never>(profileDatabase()),
+      undefined,
+      undefined,
+      { request }
     );
     await provider.resolveWebviewView(
       testValue<never>({
@@ -1040,66 +980,53 @@ describe("view provider", () => {
             receive = listener;
           },
           options: {},
-          postMessage: vi.fn<() => void>(),
+          postMessage,
         },
       })
     );
 
     receive?.({ type: "threadHistory" });
-    await Promise.resolve();
-    expect({
-      busy: loadingPicker.busy,
-      placeholder: loadingPicker.placeholder,
-      shows: loadingPicker.show.mock.calls.length,
-      title: loadingPicker.title,
-    }).toStrictEqual({
-      busy: true,
-      placeholder: "Loading previous Threads…",
-      shows: 1,
-      title: "Thread History",
+    const fields = { agentId: "magpi-acp", cwd: "/workspace" };
+    receive?.({
+      action: "agentHistory",
+      fields,
+      requestId: 1,
+      type: "workflowRequest",
     });
-    await vi.runAllTimersAsync();
-    expect(reopen).not.toHaveBeenCalled();
-    receive?.({ type: "threadHistory" });
-    await vi.runAllTimersAsync();
-
-    const firstCall = testValue<
-      [
-        { label: string; description?: string }[],
-        { placeHolder: string; title: string },
-      ]
-    >(testValue<unknown>(vscode.showQuickPick.mock.calls[0]));
-    expect(firstCall).toStrictEqual([
-      [
-        {
-          description: "now",
-          detail: "You: Fix the login cache",
-          entry: entries[0],
-          label: "Now",
-        },
-        { description: "13min", entry: entries[1], label: "Minutes" },
-        { description: "2h", entry: entries[2], label: "Hours" },
-        { description: "4d", entry: entries[3], label: "Days" },
-        { description: "5d", entry: entries[4], label: "Five days" },
-        {
-          description: new Date(
-            entries[5].updatedAt ?? ""
-          ).toLocaleDateString(),
-          entry: entries[5],
-          label: "Date",
-        },
-        { entry: entries[6], label: "Unknown" },
-      ],
-      { placeHolder: "Select a Thread to reopen", title: "Thread History" },
-    ]);
-    expect(reopen).toHaveBeenCalledExactlyOnceWith(entries[1]);
-
-    receive?.({ type: "threadHistory" });
-    await vi.runAllTimersAsync();
-    expect(vscode.showInformationMessage).toHaveBeenCalledExactlyOnceWith(
-      "No previous Threads in this Workspace."
-    );
-    vi.useRealTimers();
+    const entry = { ...fields, sessionId: "previous", title: "Previous" };
+    receive?.({
+      action: "reopenThread",
+      fields: { ...entry, cwd: "/other" },
+      requestId: 2,
+      type: "workflowRequest",
+    });
+    receive?.({
+      action: "reopenThread",
+      fields: entry,
+      requestId: 3,
+      type: "workflowRequest",
+    });
+    await vi.waitFor(() => {
+      expect(postMessage).toHaveBeenCalledWith({
+        type: "showThreadHistory",
+        workspace: "/workspace",
+      });
+      expect(postMessage).toHaveBeenCalledWith({
+        error: "Invalid Thread History Workspace or Agent",
+        requestId: 2,
+        type: "workflowResult",
+      });
+      expect(select).toHaveBeenCalledOnce();
+      const [[threadId]] = select.mock.calls;
+      expect(request.mock.calls).toStrictEqual([
+        [
+          "agentHistory",
+          { ...fields, cursor: undefined, pageSize: 10, paged: true },
+        ],
+        ["threadAdopt", { ...fields, sessionId: "previous", threadId }],
+        ["threadRename", { name: "Previous", threadId }],
+      ]);
+    });
   });
 
   test("routes targeted history actions without opening native target pickers", async () => {

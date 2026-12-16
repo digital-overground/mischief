@@ -4,15 +4,13 @@ import { SvgIcon } from "../../icons/icon";
 
 export const ThreadHeader = ({
   agent,
-  closeDisabled = false,
-  closeDisabledReason,
+  status,
   name,
   onClose,
   onRename,
 }: {
   agent?: ReactNode;
-  closeDisabled?: boolean;
-  closeDisabledReason?: string;
+  status?: string;
   name: string;
   onClose?: () => void;
   onRename?: () => void;
@@ -43,10 +41,14 @@ export const ThreadHeader = ({
       <button
         aria-label="Close Thread"
         className="icon thread-close"
-        disabled={closeDisabled || !onClose}
+        disabled={status === "running" || status === "waiting" || !onClose}
         id="close-thread"
         onClick={onClose}
-        title={closeDisabledReason ?? "Close Thread"}
+        title={
+          status === "running" || status === "waiting"
+            ? "Stop the Thread before closing it"
+            : "Close Thread"
+        }
         type="button"
       >
         <SvgIcon className="thread-action-icon" kind="x" />

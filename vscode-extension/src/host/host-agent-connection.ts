@@ -1,29 +1,18 @@
 /* oxlint-disable max-classes-per-file, no-use-before-define, promise/prefer-await-to-callbacks -- coordinator and its private connection share one protocol state machine */
-import type {
-  CreateElicitationRequest,
-  RequestPermissionRequest,
-  SessionUpdate,
-} from "@agentclientprotocol/sdk";
+import type { SessionUpdate } from "@agentclientprotocol/sdk";
 
+import { ThreadInteractions } from "../../../shared/acp/interactions";
 import { ThreadTranscript } from "../../../shared/acp/transcript-restore";
 import type { TranscriptEvent } from "../../../shared/acp/transcript-restore";
 import { isAgentId } from "../../../shared/threads/record";
 import type { AgentId } from "../agents/update";
-import {
-  configOptions,
-  elicitationRequest,
-  elicitationResponse,
-  permissionRequest,
-  permissionResponse,
-  translateSessionUpdate,
-} from "../threads/acp/acp";
+import { configOptions, translateSessionUpdate } from "../threads/acp/acp";
 import type { AcpExtension } from "../threads/acp/models";
 import type {
   AgentConnection,
   AgentConnectionContext,
   AgentConnectionFactory,
   AgentHandlers,
-  AgentHistoryEntry,
   AgentSession,
   AgentUpdate,
   PromptImage,
@@ -141,12 +130,9 @@ const agentSession = (thread: HostThread): AgentSession => {
 
 class HostAgentCoordinator {
   private readonly connections = new Set<HostAgentConnection>();
-  private readonly deferredInteractions = new Map<string, HostEvent>();
   private readonly extensions?: (agentId: AgentId) => AcpExtension | undefined;
-  private readonly interactions = new Map<
-    string,
-    { connection: HostAgentConnection; event: HostEvent }
-  >();
+  private readonly interactions = new ThreadInteractions();
+  private readonly answering = new Map<string, HostAgentConnection>();
   private readonly surfacedErrors = new Set<string>();
   private readonly threads = new Map<string, HostThread>();
   readonly transport: HostTransport;
@@ -179,25 +165,16 @@ class HostAgentCoordinator {
 
   remove(connection: HostAgentConnection): void {
     this.connections.delete(connection);
-    for (const [id, pending] of this.interactions) {
-      if (pending.connection === connection) {
-        this.interactions.delete(id);
-        this.deferredInteractions.set(id, pending.event);
+    for (const [id, owner] of this.answering) {
+      if (owner === connection) {
+        this.answering.delete(id);
       }
     }
   }
 
   attached(connection: HostAgentConnection): void {
-    for (const [id, event] of this.deferredInteractions) {
-      if (this.connectionFor(event) !== connection) {
-        continue;
-      }
-      this.deferredInteractions.delete(id);
-      if (event.type === "acpPermission") {
-        void this.permission(event);
-      } else if (event.type === "acpElicitation") {
-        void this.elicitation(event);
-      }
+    if (connection.threadId !== undefined) {
+      void this.interact(connection, connection.threadId);
     }
   }
 
@@ -218,10 +195,6 @@ class HostAgentCoordinator {
     this.threads.set(thread.id, thread);
   }
 
-  hasThread(id: string): boolean {
-    return this.threads.has(id);
-  }
-
   surfaceError(thread: HostThread): string | undefined {
     if (thread.error === undefined || this.surfacedErrors.has(thread.id)) {
       return undefined;
@@ -236,6 +209,31 @@ class HostAgentCoordinator {
 
   // oxlint-disable-next-line complexity -- one protocol boundary dispatches the complete Host event union.
   private event(event: HostEvent): void {
+    try {
+      const threadId = this.interactions.receive(
+        event,
+        this.threads.values(),
+        (id, interactionId) => {
+          const connection = this.answering.get(interactionId);
+          this.answering.delete(interactionId);
+          if (connection?.threadId === id) {
+            connection.handlers.interactionResolved?.(interactionId);
+          }
+        }
+      );
+      if (threadId !== undefined) {
+        const connection = this.connectionFor({ ...event, threadId });
+        if (connection) {
+          void this.interact(connection, threadId);
+        }
+        return;
+      }
+    } catch (error) {
+      this.connectionFor(event)?.handlers.error(
+        error instanceof Error ? error : new Error(String(error))
+      );
+      return;
+    }
     switch (event.type) {
       case "threads": {
         if (Array.isArray(event.threads)) {
@@ -289,24 +287,6 @@ class HostAgentCoordinator {
         }
         break;
       }
-      case "acpPermission": {
-        void this.permission(event);
-        break;
-      }
-      case "acpElicitation": {
-        void this.elicitation(event);
-        break;
-      }
-      case "acpInteractionResolved": {
-        if (typeof event.interactionId === "string") {
-          this.deferredInteractions.delete(event.interactionId);
-          this.interactions.delete(event.interactionId);
-          this.connectionFor(event)?.handlers.interactionResolved?.(
-            event.interactionId
-          );
-        }
-        break;
-      }
       case "acpError": {
         if (
           typeof event.agentId === "string" &&
@@ -327,17 +307,7 @@ class HostAgentCoordinator {
   }
 
   private connectionFor(event: HostEvent): HostAgentConnection | undefined {
-    let { threadId } = event;
-    if (
-      typeof threadId !== "string" &&
-      isRecord(event.request) &&
-      typeof event.request.sessionId === "string"
-    ) {
-      const { sessionId } = event.request;
-      threadId = [...this.threads.values()].find(
-        (thread) => thread.sessionId === sessionId
-      )?.id;
-    }
+    const { threadId } = event;
     if (typeof threadId !== "string") {
       return undefined;
     }
@@ -368,124 +338,57 @@ class HostAgentCoordinator {
     }
   }
 
-  private async permission(event: HostEvent): Promise<void> {
-    const connection = this.connectionFor(event);
-    if (!connection && typeof event.interactionId === "string") {
-      this.deferredInteractions.set(event.interactionId, event);
+  private async interact(
+    connection: HostAgentConnection,
+    threadId: string
+  ): Promise<void> {
+    const prompt = this.interactions.get(threadId);
+    if (!prompt || this.answering.has(prompt.interaction.id)) {
       return;
     }
-    if (
-      !connection ||
-      typeof event.interactionId !== "string" ||
-      this.interactions.has(event.interactionId) ||
-      !isRecord(event.request) ||
-      !Array.isArray(event.request.options) ||
-      !isRecord(event.request.toolCall)
-    ) {
-      return;
-    }
-    const pending = { connection, event };
-    this.interactions.set(event.interactionId, pending);
+    const { interaction } = prompt;
+    const interactionId = interaction.id;
+    this.answering.set(interactionId, connection);
     try {
-      // The signed Host receives this request from the ACP SDK before forwarding it.
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- required request fields are checked above.
-      const request = event.request as unknown as RequestPermissionRequest;
-      const response = await connection.handlers.permission({
-        ...permissionRequest(request),
-        id: event.interactionId,
-      });
-      if (this.interactions.get(event.interactionId) !== pending) {
+      const answer =
+        interaction.kind === "permission"
+          ? await connection.handlers.permission(interaction)
+          : await connection.handlers.elicitation(interaction);
+      if (this.answering.get(interactionId) !== connection) {
         return;
       }
-      await this.transport.request("acpRespondPermission", {
-        interactionId: event.interactionId,
-        response: permissionResponse(response),
-      });
+      const reply =
+        "optionId" in answer
+          ? { action: "select" as const, optionId: answer.optionId }
+          : { action: "cancel" as const };
+      const { action, response } = prompt.reply(
+        "action" in answer ? answer : reply
+      );
+      await this.transport.request(action, { interactionId, response });
     } catch (error) {
-      if (this.interactions.get(event.interactionId) !== pending) {
+      if (this.answering.get(interactionId) !== connection) {
         return;
       }
       connection.handlers.error(
         error instanceof Error ? error : new Error(String(error))
       );
       try {
-        await this.transport.request("acpRespondPermission", {
-          interactionId: event.interactionId,
-          response: { outcome: { outcome: "cancelled" } },
-        });
+        const permission = interaction.kind === "permission";
+        await this.transport.request(
+          permission ? "acpRespondPermission" : "acpRespondElicitation",
+          {
+            interactionId,
+            response: permission
+              ? { outcome: { outcome: "cancelled" } }
+              : { action: "cancel" },
+          }
+        );
       } catch (responseError) {
         connection.handlers.error(
           responseError instanceof Error
             ? responseError
             : new Error(String(responseError))
         );
-      }
-    } finally {
-      if (this.interactions.get(event.interactionId) === pending) {
-        this.interactions.delete(event.interactionId);
-      }
-    }
-  }
-
-  private async elicitation(event: HostEvent): Promise<void> {
-    const connection = this.connectionFor(event);
-    if (!connection && typeof event.interactionId === "string") {
-      this.deferredInteractions.set(event.interactionId, event);
-      return;
-    }
-    if (
-      !connection ||
-      typeof event.interactionId !== "string" ||
-      this.interactions.has(event.interactionId) ||
-      !isRecord(event.request) ||
-      event.request.mode !== "form" ||
-      typeof event.request.message !== "string" ||
-      !isRecord(event.request.requestedSchema)
-    ) {
-      return;
-    }
-    const pending = { connection, event };
-    this.interactions.set(event.interactionId, pending);
-    try {
-      // The signed Host receives this request from the ACP SDK before forwarding it.
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- form request envelope is checked above.
-      const request = event.request as unknown as Extract<
-        CreateElicitationRequest,
-        { mode: "form" }
-      >;
-      const response = await connection.handlers.elicitation({
-        ...elicitationRequest(request),
-        id: event.interactionId,
-      });
-      if (this.interactions.get(event.interactionId) !== pending) {
-        return;
-      }
-      await this.transport.request("acpRespondElicitation", {
-        interactionId: event.interactionId,
-        response: elicitationResponse(request, response),
-      });
-    } catch (error) {
-      if (this.interactions.get(event.interactionId) !== pending) {
-        return;
-      }
-      connection.handlers.error(
-        error instanceof Error ? error : new Error(String(error))
-      );
-      try {
-        await this.transport.request("acpRespondElicitation", {
-          interactionId: event.interactionId,
-          response: { action: "cancel" },
-        });
-      } catch (responseError) {
-        connection.handlers.error(
-          responseError instanceof Error
-            ? responseError
-            : new Error(String(responseError))
-        );
-      }
-    } finally {
-      if (this.interactions.get(event.interactionId) === pending) {
-        this.interactions.delete(event.interactionId);
       }
     }
   }
@@ -534,26 +437,7 @@ class HostAgentConnection implements AgentConnection {
   async load(sessionId: string, cwd: string): Promise<AgentSession> {
     this.requireActive();
     this.cwd = cwd;
-    let known: HostThread;
-    try {
-      known = this.coordinator.threadFor(this.agentId, sessionId, cwd);
-    } catch (error) {
-      if (
-        this.threadId === undefined ||
-        this.coordinator.hasThread(this.threadId)
-      ) {
-        throw error;
-      }
-      known = hostThread(
-        await this.coordinator.transport.request("threadAdopt", {
-          agentId: this.agentId,
-          cwd,
-          sessionId,
-          threadId: this.threadId,
-        })
-      );
-      this.coordinator.remember(known);
-    }
+    const known = this.coordinator.threadFor(this.agentId, sessionId, cwd);
     if (
       this.coordinator.transport.supports?.("positionedTranscript") === false
     ) {
@@ -740,45 +624,6 @@ class HostAgentConnection implements AgentConnection {
     this.requireSession(sessionId);
     await this.coordinator.transport.request("threadCancel", {
       threadId: this.threadId,
-    });
-  }
-
-  async history(cwd: string): Promise<AgentHistoryEntry[]> {
-    this.requireActive();
-    this.cwd = cwd;
-    const value = await this.coordinator.transport.request("agentHistory", {
-      agentId: this.agentId,
-      cwd,
-    });
-    if (!Array.isArray(value)) {
-      throw new TypeError("Mischief Host returned invalid Agent history");
-    }
-    return value.map((candidate) => {
-      if (
-        !isRecord(candidate) ||
-        typeof candidate.sessionId !== "string" ||
-        typeof candidate.cwd !== "string" ||
-        (candidate.title !== undefined &&
-          typeof candidate.title !== "string") ||
-        (candidate.updatedAt !== undefined &&
-          typeof candidate.updatedAt !== "string")
-      ) {
-        throw new TypeError("Mischief Host returned invalid Agent history");
-      }
-      return {
-        cwd: candidate.cwd,
-        ...(isRecord(candidate.meta)
-          ? this.coordinator
-              .extension(this.agentId)
-              ?.sessionPreview?.(candidate.meta)
-          : {}),
-        owner: "host",
-        sessionId: candidate.sessionId,
-        ...(candidate.title === undefined ? {} : { title: candidate.title }),
-        ...(candidate.updatedAt === undefined
-          ? {}
-          : { updatedAt: candidate.updatedAt }),
-      };
     });
   }
 

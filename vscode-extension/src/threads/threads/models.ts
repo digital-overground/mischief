@@ -1,8 +1,12 @@
+import type {
+  SteeringMessage,
+  ThreadIndicator,
+} from "../../../../shared/webview/thread/client";
+import type { ThreadInteraction } from "../../../../shared/webview/thread/types";
 import type { AgentId } from "../../agents/update";
 import type {
   AgentAuthentication,
   AgentToolKind,
-  ElicitationField,
   PlanEntry,
   PromptImage,
   ThreadCommand,
@@ -10,23 +14,13 @@ import type {
   ThreadUsage,
 } from "../model";
 
-export interface ThreadHistoryEntry {
-  agentId: AgentId;
-  sessionId: string;
-  title: string;
-  updatedAt?: string;
-  preview?: string;
-  previewRole?: "user" | "assistant";
-}
-
 export type ThreadStatus = "idle" | "running" | "waiting" | "error";
 export type ThreadSessionOperation = "fork" | "navigateTree" | "branchSummary";
-export type ThreadIndicator =
-  | "active"
-  | "waiting"
-  | "completed"
-  | "idle"
-  | "error";
+export type { ThreadIndicator } from "../../../../shared/webview/thread/client";
+export type {
+  ThreadInteraction,
+  ThreadInteractionResponse,
+} from "../../../../shared/webview/thread/types";
 
 export interface TranscriptItem {
   id: string;
@@ -55,6 +49,7 @@ export interface TranscriptItem {
 }
 
 export interface ThreadSummary {
+  sessionId?: string;
   agentId?: AgentId;
   id: string;
   workspace: string;
@@ -62,31 +57,6 @@ export interface ThreadSummary {
   indicator: ThreadIndicator;
   needsAttention: boolean;
   updatedAt: string;
-}
-
-export type ThreadInteraction =
-  | {
-      id: string;
-      kind: "permission";
-      message: string;
-      options: { id: string; name: string; kind: string }[];
-    }
-  | {
-      id: string;
-      kind: "elicitation";
-      message: string;
-      context?: string;
-      fields: ElicitationField[];
-    };
-
-export type ThreadInteractionResponse =
-  | { action: "select"; optionId: string }
-  | { action: "accept"; values: Record<string, unknown> }
-  | { action: "cancel" };
-
-export interface SteeringMessage {
-  id: string;
-  text: string;
 }
 
 export interface ThreadDetail {

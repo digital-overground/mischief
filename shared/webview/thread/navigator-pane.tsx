@@ -13,8 +13,8 @@ import { SvgIcon } from "../../icons/icon";
 import type { AgentId } from "../config-control";
 import { AgentIcon } from "../thread/agent-icon";
 import { isNonEmpty } from "../transcript/present";
+import type { ThreadIndicator } from "./client";
 
-type ThreadIndicator = "active" | "waiting" | "completed" | "idle" | "error";
 export interface NavigatorWorkspace {
   name: string;
   path: string;
@@ -43,7 +43,6 @@ export interface NavigatorThread {
   indicator: ThreadIndicator;
   needsAttention: boolean;
   updatedAt: string;
-  closeDisabled?: boolean;
 }
 export interface NavigatorThreads {
   threads: NavigatorThread[];
@@ -512,12 +511,16 @@ const WorkspaceNode = ({
                   className="icon"
                   type="button"
                   title={
-                    thread.closeDisabled === true
+                    thread.indicator === "active" ||
+                    thread.indicator === "waiting"
                       ? "Stop the Thread before closing it"
                       : "Close Thread"
                   }
                   aria-label="Close Thread"
-                  disabled={thread.closeDisabled}
+                  disabled={
+                    thread.indicator === "active" ||
+                    thread.indicator === "waiting"
+                  }
                   onClick={(event) => {
                     event.stopPropagation();
                     dispatch({ id: thread.id, type: "removeThread" });

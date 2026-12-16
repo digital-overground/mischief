@@ -1,11 +1,16 @@
-import type { SteeringMessage } from "../../../threads/threads/models";
-import { postMessage } from "../../bridge";
-import { Icon } from "../../icon";
+import { Icon } from "../../icons/icon";
+import type { SteeringMessage } from "./client";
+
+export type SteeringAction =
+  | { type: "clearSteering" }
+  | { type: "removeSteering" | "sendSteering"; id: string };
 
 export const SteeringControl = ({
   messages,
+  onAction,
 }: {
   messages: SteeringMessage[];
+  onAction: (action: SteeringAction) => void;
 }): React.JSX.Element => (
   <section id="steering" hidden={!messages.length}>
     <div id="steering-title">
@@ -23,7 +28,7 @@ export const SteeringControl = ({
         title="Clear all steering messages"
         aria-label="Clear all steering messages"
         onClick={() => {
-          postMessage({ type: "clearSteering" });
+          onAction({ type: "clearSteering" });
         }}
       >
         Clear all
@@ -39,7 +44,7 @@ export const SteeringControl = ({
               title="Send immediately"
               aria-label="Send steering message immediately"
               onClick={() => {
-                postMessage({ id: message.id, type: "sendSteering" });
+                onAction({ id: message.id, type: "sendSteering" });
               }}
             >
               <Icon
@@ -53,7 +58,7 @@ export const SteeringControl = ({
               title="Remove"
               aria-label="Remove steering message"
               onClick={() => {
-                postMessage({ id: message.id, type: "removeSteering" });
+                onAction({ id: message.id, type: "removeSteering" });
               }}
             >
               <Icon className="steering-action-icon" kind="x" title="Remove" />
