@@ -1,31 +1,26 @@
-import { createHash, randomUUID } from "node:crypto";
 import { watch } from "node:fs";
 import type { FSWatcher } from "node:fs";
-import { mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
-import { isNonEmpty, isRecord } from "../present";
+import {
+  copySelection,
+  copyWorkspace,
+  isAbsoluteProfilePath,
+  isProfileUuid,
+  isWorkspaceLocation,
+  PROFILE_DATABASE_DIRECTORY,
+  ProfileFiles,
+} from "./profile-files";
+import type {
+  DatabaseSelection,
+  DatabaseWorkspace,
+  SelectionRecord,
+  WorkspaceLocation,
+  WorkspaceRecord,
+} from "./profile-files";
 
-const MAX_PATH_LENGTH = 32_768;
-const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 const POLL_INTERVAL_MS = 1000;
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
-export interface WorkspaceLocation {
-  readonly path: string;
-  readonly projectRoot?: string;
-}
-
-export interface DatabaseWorkspace extends WorkspaceLocation {
-  readonly status: "active" | "inactive";
-}
-
-export interface DatabaseSelection {
-  readonly workspace: string;
-  readonly threadId?: string;
-  readonly focusRequest?: string;
-}
 
 export interface ProfileDatabaseSnapshot {
   readonly selections: readonly DatabaseSelection[];
@@ -58,16 +53,6 @@ export interface ProfileDatabaseOptions {
   readonly profileDirectory: string;
 }
 
-interface WorkspaceRecord extends DatabaseWorkspace {
-  readonly version: 1;
-  readonly writtenAt: number;
-}
-
-interface SelectionRecord extends DatabaseSelection {
-  readonly version: 1;
-  readonly writtenAt: number;
-}
-
 const EMPTY_SNAPSHOT: ProfileDatabaseSnapshot = Object.freeze({
   selections: Object.freeze([]),
   workspaces: Object.freeze([]),
@@ -75,111 +60,6 @@ const EMPTY_SNAPSHOT: ProfileDatabaseSnapshot = Object.freeze({
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
-
-const isAbsolutePath = (value: unknown): value is string =>
-  typeof value === "string" &&
-  value.length > 0 &&
-  value.length <= MAX_PATH_LENGTH &&
-  !/\p{Cc}/u.test(value) &&
-  path.isAbsolute(value);
-
-const isWorkspaceLocation = (value: unknown): value is WorkspaceLocation =>
-  isRecord(value) &&
-  isAbsolutePath(value.path) &&
-  (value.projectRoot === undefined || isAbsolutePath(value.projectRoot));
-
-const copyWorkspace = (workspace: DatabaseWorkspace): DatabaseWorkspace => ({
-  path: workspace.path,
-  ...(isNonEmpty(workspace.projectRoot)
-    ? { projectRoot: workspace.projectRoot }
-    : {}),
-  status: workspace.status,
-});
-
-const copySelection = (selection: DatabaseSelection): DatabaseSelection => ({
-  ...(isNonEmpty(selection.threadId) ? { threadId: selection.threadId } : {}),
-  ...(isNonEmpty(selection.focusRequest)
-    ? { focusRequest: selection.focusRequest }
-    : {}),
-  workspace: selection.workspace,
-});
-
-const parseJson = (source: string): unknown => {
-  try {
-    return JSON.parse(source) as unknown;
-  } catch {
-    return undefined;
-  }
-};
-
-const parseWorkspaceRecord = (source: string): WorkspaceRecord | undefined => {
-  const value = parseJson(source);
-  if (
-    !isRecord(value) ||
-    value.version !== 1 ||
-    !isAbsolutePath(value.path) ||
-    (value.projectRoot !== undefined && !isAbsolutePath(value.projectRoot)) ||
-    (value.status !== "active" && value.status !== "inactive") ||
-    !Number.isSafeInteger(value.writtenAt) ||
-    Number(value.writtenAt) < 0
-  ) {
-    return undefined;
-  }
-  return {
-    path: value.path,
-    ...(isNonEmpty(value.projectRoot)
-      ? { projectRoot: value.projectRoot }
-      : {}),
-    status: value.status,
-    version: 1,
-    writtenAt: Number(value.writtenAt),
-  };
-};
-
-const parseSelectionRecord = (source: string): SelectionRecord | undefined => {
-  const value = parseJson(source);
-  if (
-    !isRecord(value) ||
-    value.version !== 1 ||
-    !isAbsolutePath(value.workspace) ||
-    (value.threadId !== undefined &&
-      (typeof value.threadId !== "string" ||
-        !UUID_PATTERN.test(value.threadId))) ||
-    (value.focusRequest !== undefined &&
-      (typeof value.focusRequest !== "string" ||
-        !UUID_PATTERN.test(value.focusRequest) ||
-        value.threadId === undefined)) ||
-    !Number.isSafeInteger(value.writtenAt) ||
-    Number(value.writtenAt) < 0
-  ) {
-    return undefined;
-  }
-  return {
-    ...(typeof value.threadId === "string" ? { threadId: value.threadId } : {}),
-    ...(typeof value.focusRequest === "string"
-      ? { focusRequest: value.focusRequest }
-      : {}),
-    version: 1,
-    workspace: value.workspace,
-    writtenAt: Number(value.writtenAt),
-  };
-};
-
-const readBounded = async (
-  filename: string,
-  maximum = MAX_RECORD_BYTES
-): Promise<string> => {
-  const handle = await open(filename, "r");
-  try {
-    const stats = await handle.stat();
-    if (stats.size > maximum) {
-      throw new Error("record exceeds size limit");
-    }
-    return await handle.readFile({ encoding: "utf-8" });
-  } finally {
-    await handle.close();
-  }
-};
 
 const mergeRecords = <T extends { readonly writtenAt: number }>(
   loaded: readonly T[],
@@ -200,12 +80,9 @@ const mergeRecords = <T extends { readonly writtenAt: number }>(
   return records;
 };
 
-const pathKey = (value: string): string =>
-  createHash("sha256").update(value).digest("hex");
-
 export class ProfileDatabase {
   private readonly currentWorkspace?: string;
-  private readonly instanceId: string;
+  private readonly files: ProfileFiles;
   private readonly listeners = new Set<() => void>();
   private readonly log: (message: string) => void;
   private pollTimer?: ReturnType<typeof setInterval>;
@@ -216,61 +93,52 @@ export class ProfileDatabase {
   // File scans and writes share one queue so stale scans cannot erase newer records.
   private operationTail: Promise<void> = Promise.resolve();
   private selectionRecords = new Map<string, SelectionRecord>();
-  private readonly selectionsDirectory: string;
   private workspaceRecords = new Map<string, WorkspaceRecord>();
-  private readonly workspacesDirectory: string;
   private currentSnapshot = EMPTY_SNAPSHOT;
 
   private constructor(
     currentWorkspace: string | undefined,
-    instanceId: string,
     log: (message: string) => void,
-    workspacesDirectory: string,
-    selectionsDirectory: string
+    files: ProfileFiles
   ) {
     this.currentWorkspace = currentWorkspace;
-    this.instanceId = instanceId;
     this.log = log;
-    this.workspacesDirectory = workspacesDirectory;
-    this.selectionsDirectory = selectionsDirectory;
+    this.files = files;
   }
 
   static async open(options: ProfileDatabaseOptions): Promise<ProfileDatabase> {
-    if (!UUID_PATTERN.test(options.instanceId)) {
+    if (!isProfileUuid(options.instanceId)) {
       throw new TypeError("Profile Database Instance ID must be a UUID");
     }
-    if (!isAbsolutePath(options.profileDirectory)) {
+    if (!isAbsoluteProfilePath(options.profileDirectory)) {
       throw new TypeError(
         "Profile Database directory must be an absolute path"
       );
     }
     if (
       options.currentWorkspace !== undefined &&
-      !isAbsolutePath(options.currentWorkspace)
+      !isAbsoluteProfilePath(options.currentWorkspace)
     ) {
       throw new TypeError("Current Workspace must be an absolute path");
     }
 
-    const databaseDirectory = path.join(
-      options.profileDirectory,
-      "profile-db-v1"
+    const files = new ProfileFiles(
+      path.join(options.profileDirectory, PROFILE_DATABASE_DIRECTORY),
+      options.log
     );
-    const workspacesDirectory = path.join(databaseDirectory, "workspaces");
-    const selectionsDirectory = path.join(databaseDirectory, "selections");
+    const directories = [files.workspacesDirectory, files.selectionsDirectory];
     await Promise.all(
-      [workspacesDirectory, selectionsDirectory].map(
+      directories.map(
         async (directory) => await mkdir(directory, { recursive: true })
       )
     );
     const database = new ProfileDatabase(
       options.currentWorkspace,
-      options.instanceId,
       options.log,
-      workspacesDirectory,
-      selectionsDirectory
+      files
     );
     await database.refresh();
-    for (const directory of [workspacesDirectory, selectionsDirectory]) {
+    for (const directory of directories) {
       try {
         const watcher = watch(directory, () => {
           if (database.watchTimer !== undefined) {
@@ -324,18 +192,12 @@ export class ProfileDatabase {
       if (!isWorkspaceLocation(change.workspace)) {
         throw new TypeError("Workspace is invalid");
       }
-      await this.putWorkspace({
-        path: change.workspace.path,
-        ...(isNonEmpty(change.workspace.projectRoot)
-          ? { projectRoot: change.workspace.projectRoot }
-          : {}),
-        status: "active",
-      });
+      await this.putWorkspace({ ...change.workspace, status: "active" });
       return;
     }
 
     if (change.type === "deactivateWorkspace") {
-      if (!isAbsolutePath(change.path)) {
+      if (!isAbsoluteProfilePath(change.path)) {
         throw new TypeError("Workspace path is invalid");
       }
       const current = this.workspaceRecords.get(change.path);
@@ -349,20 +211,20 @@ export class ProfileDatabase {
       return;
     }
 
-    if (!isAbsolutePath(change.workspace)) {
+    if (!isAbsoluteProfilePath(change.workspace)) {
       throw new TypeError("Selection Workspace is invalid");
     }
-    if (change.threadId !== undefined && !UUID_PATTERN.test(change.threadId)) {
+    if (change.threadId !== undefined && !isProfileUuid(change.threadId)) {
       throw new TypeError("Selected Thread ID is invalid");
     }
     if (
       change.focusRequest !== undefined &&
-      (!UUID_PATTERN.test(change.focusRequest) || !isNonEmpty(change.threadId))
+      (!isProfileUuid(change.focusRequest) || change.threadId === undefined)
     ) {
       throw new TypeError("Focus request ID is invalid");
     }
     if (
-      !isNonEmpty(change.threadId) &&
+      change.threadId === undefined &&
       change.workspace !== this.currentWorkspace
     ) {
       throw new Error(
@@ -385,7 +247,7 @@ export class ProfileDatabase {
       this.pollTimer = undefined;
     }
     this.listeners.clear();
-    if (isNonEmpty(this.currentWorkspace)) {
+    if (this.currentWorkspace !== undefined) {
       try {
         await this.apply({
           path: this.currentWorkspace,
@@ -413,73 +275,16 @@ export class ProfileDatabase {
     }
   }
 
-  private async replace(filename: string, value: unknown): Promise<void> {
-    const temporary = `${filename}.${this.instanceId}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, `${JSON.stringify(value)}\n`, {
-        encoding: "utf-8",
-        mode: 0o600,
-      });
-      await rename(temporary, filename);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => null);
-      throw error;
-    }
-  }
-
   private async putWorkspace(workspace: DatabaseWorkspace): Promise<void> {
-    const record: WorkspaceRecord = {
-      ...workspace,
-      version: 1,
-      writtenAt: Date.now(),
-    };
-    await this.replace(
-      path.join(this.workspacesDirectory, `${pathKey(workspace.path)}.json`),
-      record
-    );
+    const record = await this.files.writeWorkspace(workspace);
     this.workspaceRecords.set(record.path, record);
     this.updateSnapshot();
   }
 
   private async putSelection(selection: DatabaseSelection): Promise<void> {
-    const record: SelectionRecord = {
-      ...copySelection(selection),
-      version: 1,
-      writtenAt: Date.now(),
-    };
-    await this.replace(
-      path.join(
-        this.selectionsDirectory,
-        `${pathKey(selection.workspace)}.json`
-      ),
-      record
-    );
+    const record = await this.files.writeSelection(selection);
     this.selectionRecords.set(record.workspace, record);
     this.updateSnapshot();
-  }
-
-  private async readRecords<T>(
-    directory: string,
-    name: string,
-    parse: (source: string) => T | undefined
-  ): Promise<T[]> {
-    const directoryEntries = await readdir(directory, { withFileTypes: true });
-    const entries = directoryEntries.filter(
-      (entry) => entry.isFile() && entry.name.endsWith(".json")
-    );
-    const records: T[] = [];
-    // ponytail: sequential reads suit a tiny profile database; parallelize only if polling cost becomes measurable
-    for (const entry of entries) {
-      const filename = path.join(directory, entry.name);
-      // oxlint-disable-next-line no-await-in-loop -- see polling ceiling above
-      const record = parse(await readBounded(filename));
-      if (record === undefined) {
-        this.log(`Ignoring invalid ${name} record: ${filename}`);
-      } else {
-        records.push(record);
-      }
-    }
-    return records;
   }
 
   private async refresh(): Promise<void> {
@@ -507,16 +312,8 @@ export class ProfileDatabase {
   private async readAndUpdate(): Promise<void> {
     try {
       const [workspaces, selections] = await Promise.all([
-        this.readRecords(
-          this.workspacesDirectory,
-          "Workspace",
-          parseWorkspaceRecord
-        ),
-        this.readRecords(
-          this.selectionsDirectory,
-          "selection",
-          parseSelectionRecord
-        ),
+        this.files.readWorkspaces(),
+        this.files.readSelections(),
       ]);
       this.workspaceRecords = mergeRecords(
         workspaces,

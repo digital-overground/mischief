@@ -1,11 +1,7 @@
 import { realpath } from "node:fs/promises";
-import path from "node:path";
 
-import { isNonEmpty, isRecord } from "../present";
-import type {
-  ProfileDatabase,
-  WorkspaceLocation,
-} from "../profile-database/profile-database";
+import type { ProfileDatabase } from "../../../shared/profile/profile-database";
+import type { WorkspaceLocation } from "../../../shared/profile/profile-files";
 import {
   createGitWorkspace,
   discoverGitProject,
@@ -13,78 +9,38 @@ import {
   normalizeGitHubRepository,
   setGitHubIssueRepository,
   sourceBranches as listGitSourceBranches,
-} from "./git";
-import type { GitSourceBranch, GitWorkspace } from "./git";
+} from "../../../shared/projects/git";
+import type { GitSourceBranch } from "../../../shared/projects/git";
+import {
+  discoverWorkspaceInventory,
+  locateWorkspace,
+} from "../../../shared/projects/workspace-inventory";
+import { normalizeWorkspaceName } from "../../../shared/projects/workspace-kickoff";
+import { workspaceNavigation } from "../../../shared/projects/workspace-navigation";
+import type { ProjectsSnapshot } from "../../../shared/projects/workspace-navigation";
+import { isNonEmpty, isRecord } from "../present";
 import { listOpenGitHubIssues } from "./github";
 import { listOpenLinearIssues } from "./linear";
 import type { LinearIssue } from "./linear";
 
-export { normalizeGitHubRepository } from "./git";
-export type { GitSourceBranch } from "./git";
+export { normalizeGitHubRepository } from "../../../shared/projects/git";
+export type { GitSourceBranch } from "../../../shared/projects/git";
+export { locateWorkspace } from "../../../shared/projects/workspace-inventory";
+export {
+  issueWorkspaceName,
+  normalizeWorkspaceName,
+} from "../../../shared/projects/workspace-kickoff";
+export type {
+  ProjectsSnapshot,
+  Workspace,
+} from "../../../shared/projects/workspace-navigation";
 export type { LinearIssue } from "./linear";
-
-export const normalizeWorkspaceName = (name: string): string =>
-  name.trim().toLowerCase().replaceAll(/\s+/gu, "-");
-
-export interface Workspace {
-  name: string;
-  path: string;
-  branch?: string;
-  linked: boolean;
-  changes: number;
-  color?: string;
-  ahead: number;
-  behind: number;
-  current: boolean;
-  projectRoot?: string;
-}
-
-export interface ProjectsSnapshot {
-  navigation: {
-    workspaces: Workspace[];
-    inventory?: Workspace[];
-    current?: { workspace: Workspace; projectRoot?: string };
-  };
-}
-
-export const locateWorkspace = async (
-  folder: string
-): Promise<WorkspaceLocation> => {
-  const selected = await realpath(folder);
-  const project = await discoverGitProject(selected);
-  if (!project) {
-    return { path: selected };
-  }
-  const [workspace] = project.workspaces
-    .filter(
-      (candidate) =>
-        selected === candidate.path ||
-        selected.startsWith(`${candidate.path}${path.sep}`)
-    )
-    .toSorted((left, right) => right.path.length - left.path.length);
-  return { path: workspace?.path ?? selected, projectRoot: project.root };
-};
 
 export interface GitHubIssue {
   number: number;
   title: string;
   url: string;
 }
-
-export const issueWorkspaceName = (
-  issue: GitHubIssue | LinearIssue
-): string => {
-  const identifier =
-    "identifier" in issue
-      ? issue.identifier.toLowerCase()
-      : String(issue.number);
-  const title = issue.title
-    .toLowerCase()
-    .replaceAll(/[^\p{L}\p{N}]+/gu, "-")
-    .replaceAll(/^-|-$/gu, "");
-  const name = title ? `issue-${identifier}_${title}` : `issue-${identifier}`;
-  return name.slice(0, 50).replace(/-$/u, "");
-};
 
 export class Projects {
   private currentWorkspace?: string;
@@ -259,107 +215,9 @@ export class Projects {
   }
 
   private async snapshot(): Promise<ProjectsSnapshot> {
-    const active = this.database
-      .snapshot()
-      .workspaces.filter((workspace) => workspace.status === "active");
-    const roots = new Set(
-      active.flatMap(({ projectRoot }) =>
-        isNonEmpty(projectRoot) ? [projectRoot] : []
-      )
+    const inventory = await discoverWorkspaceInventory(
+      this.database.snapshot().workspaces
     );
-    const discovered = new Map(
-      await Promise.all(
-        [...roots].map(async (root) => {
-          const project = await discoverGitProject(root);
-          return [root, project?.root === root ? project : undefined] as const;
-        })
-      )
-    );
-    const inspected = await Promise.all(
-      active.map(async (record) => {
-        const { projectRoot } = record;
-        if (!isNonEmpty(projectRoot)) {
-          try {
-            return { path: await realpath(record.path) };
-          } catch {
-            return null;
-          }
-        }
-        const project = discovered.get(projectRoot);
-        const workspace = project?.workspaces.find(
-          (candidate) => candidate.path === record.path
-        );
-        return project?.root === projectRoot && workspace
-          ? { projectRoot, workspace }
-          : null;
-      })
-    );
-    const grouped = new Map<string, GitWorkspace[]>();
-    const untracked: string[] = [];
-    for (const result of inspected) {
-      if (!result) {
-        continue;
-      }
-      if (result.workspace && result.projectRoot) {
-        const workspaces = grouped.get(result.projectRoot) ?? [];
-        workspaces.push(result.workspace);
-        grouped.set(result.projectRoot, workspaces);
-      } else if (isNonEmpty(result.path)) {
-        untracked.push(result.path);
-      }
-    }
-
-    const projects = [...grouped].map(([root, workspaces]) => ({
-      root,
-      workspaces: workspaces.map((workspace) => ({
-        name: path.basename(workspace.path),
-        ...workspace,
-        current: workspace.path === this.currentWorkspace,
-      })),
-    }));
-    const ungrouped = untracked
-      .map((workspacePath) => ({
-        ahead: 0,
-        behind: 0,
-        changes: 0,
-        current: workspacePath === this.currentWorkspace,
-        linked: false,
-        name: path.basename(workspacePath),
-        path: workspacePath,
-      }))
-      .toSorted((left, right) => left.name.localeCompare(right.name));
-    const workspaces = [
-      ...projects.flatMap((project) => project.workspaces),
-      ...ungrouped,
-    ].toSorted((left, right) => left.name.localeCompare(right.name));
-    const workspace = workspaces.find((candidate) => candidate.current);
-    const projectRoot = workspace
-      ? projects.find((project) => project.workspaces.includes(workspace))?.root
-      : undefined;
-    return {
-      navigation: {
-        inventory: [
-          ...[...discovered.values()].flatMap(
-            (project) =>
-              project?.workspaces.map((item) => ({
-                ...item,
-                current: workspace?.path === item.path,
-                name: path.basename(item.path),
-                projectRoot: project.root,
-              })) ?? []
-          ),
-          ...ungrouped,
-        ],
-        workspaces,
-        ...(workspace
-          ? {
-              current: {
-                workspace,
-                ...(projectRoot === undefined ? {} : { projectRoot }),
-              },
-            }
-          : {}),
-      },
-    };
+    return workspaceNavigation(inventory, this.currentWorkspace);
   }
 }

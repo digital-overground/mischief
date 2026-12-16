@@ -3,21 +3,22 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { projectHue } from "../../shared/projects/project-color.js";
+import { ProfileFiles } from "../../shared/profile/profile-files.js";
 import {
   copyIgnoredWorkspaceFiles,
   createGitWorkspace,
-  discoverGitProject,
   getGitHubIssueRepository,
   normalizeGitHubRepository,
   setGitHubIssueRepository,
   sourceBranches,
-} from "../../vscode-extension/src/projects/git.js";
+} from "../../shared/projects/git.js";
+import { discoverWorkspaceInventory } from "../../shared/projects/workspace-inventory.js";
+import { normalizeWorkspaceName } from "../../shared/projects/workspace-kickoff.js";
 import { listOpenGitHubIssues } from "../../vscode-extension/src/projects/github.js";
 import { listOpenLinearIssues } from "../../vscode-extension/src/projects/linear.js";
 import { verifyProjectSetup } from "../../vscode-extension/src/projects/setup.js";
 import type { ProjectSetupChoice } from "../../vscode-extension/src/projects/setup.js";
-import { activateWorkspace, snapshot } from "./library.js";
+import { activateWorkspace, directory, snapshot } from "./library.js";
 
 export {
   previewProjectSetup as projectPreview,
@@ -45,29 +46,15 @@ export const activeProject = async (
   return root;
 };
 
+export const workspaceInventory = async (profile = directory) =>
+  await discoverWorkspaceInventory(
+    await new ProfileFiles(profile, console.error).readWorkspaces(),
+    console.error
+  );
+
 export const workspaceStatuses = async (profile?: string) => {
-  const library = await snapshot(profile);
-  const roots = [
-    ...new Set(
-      library.workspaces
-        .map((workspace) => workspace.projectRoot)
-        .filter((root): root is string => root !== null)
-    ),
-  ];
-  const projects = await Promise.all(
-    roots.map(async (root) => {
-      const project = await discoverGitProject(root);
-      return project?.root === root ? project : undefined;
-    })
-  );
-  return projects.flatMap(
-    (project) =>
-      project?.workspaces.map((workspace) => ({
-        ...workspace,
-        projectHue: projectHue(project.root),
-        projectRoot: project.root,
-      })) ?? []
-  );
+  const inventory = await workspaceInventory(profile);
+  return inventory.filter((workspace) => workspace.projectRoot !== undefined);
 };
 
 export const activateDiscoveredWorkspace = async (
@@ -110,7 +97,7 @@ export const projectCreate = async (
   choice: ProjectSetupChoice,
   profile?: string
 ): Promise<{ path: string; warnings: string[] }> => {
-  const branch = name.trim().toLowerCase().replaceAll(/\s+/gu, "-");
+  const branch = normalizeWorkspaceName(name);
   if (branch.length === 0 || branch.length > 128 || /[/\\]/u.test(branch)) {
     throw new Error("Enter a Workspace name without slashes");
   }

@@ -64,6 +64,13 @@ const FileReaderMock = function FileReaderMock(this: {
 
 const { App } = await import("./app");
 
+const sendHostMessage = async (data: HostToWebviewMessage): Promise<void> => {
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", { data }));
+    await Promise.resolve();
+  });
+};
+
 const threadState = (
   id: string,
   drafts: string[],
@@ -1250,6 +1257,88 @@ describe("React webview", () => {
     await unmount();
   });
 
+  test("selects an issue and branch in the shared Workspace picker", async () => {
+    const { prototype } = HTMLDialogElement;
+    Object.defineProperties(prototype, {
+      close: {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.removeAttribute("open");
+        },
+      },
+      showModal: {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.setAttribute("open", "");
+        },
+      },
+    });
+    const unmount = await renderApp();
+    try {
+      await sendHostMessage({
+        action: { project: "/project", type: "openIssues" },
+        type: "showWorkspaceWorkflow",
+      });
+      const picker = document.querySelector(".project-flow");
+      const choose = (text: string): void => {
+        const button = [
+          ...(picker?.querySelectorAll<HTMLButtonElement>("button") ?? []),
+        ].find((item) => item.textContent?.includes(text));
+        if (!button) {
+          throw new Error(`Missing picker choice: ${text}`);
+        }
+        act(() => {
+          button.click();
+        });
+      };
+      const result = async (value: unknown): Promise<void> => {
+        const lookup = testValue<{ requestId: number }>(
+          postMessage.mock.lastCall?.[0]
+        );
+        await sendHostMessage({
+          requestId: lookup.requestId,
+          type: "workspaceWorkflowResult",
+          value,
+        });
+      };
+      choose("Linear");
+      await result([
+        {
+          identifier: "MIS-42",
+          title: "Fix workspace",
+          url: "https://linear.app/issue/MIS-42",
+        },
+      ]);
+      expect(
+        document.querySelector(".project-flow-issue a")?.getAttribute("href")
+      ).toBe("https://linear.app/issue/MIS-42");
+      choose("MIS-42");
+      await result([{ current: true, name: "main", remoteOnly: false }]);
+      choose("main");
+      expect(
+        document.querySelector<HTMLInputElement>(".project-flow input")?.value
+      ).toBe("issue-mis-42_fix-workspace");
+      choose("Review Workspace");
+      expect(postMessage).toHaveBeenLastCalledWith({
+        issue: {
+          identifier: "MIS-42",
+          provider: "linear",
+          title: "Fix workspace",
+          url: "https://linear.app/issue/MIS-42",
+        },
+        name: "issue-mis-42_fix-workspace",
+        path: "/project",
+        sourceRef: "main",
+        type: "reviewWorkspace",
+      });
+      expect(document.querySelector(".project-flow")).toBeNull();
+    } finally {
+      await unmount();
+      Reflect.deleteProperty(prototype, "showModal");
+      Reflect.deleteProperty(prototype, "close");
+    }
+  });
+
   test("reviews per-Workspace files and editable commands separately from Project settings", async () => {
     const unmount = await renderApp();
     const dialog = document.querySelector<HTMLDialogElement>(
@@ -1324,6 +1413,25 @@ describe("React webview", () => {
       path: "/worktrees/project-new-thing",
       title: "New Workspace",
     });
+    const search = dialog.querySelector<HTMLInputElement>(
+      'input[aria-label="Search other ignored items"]'
+    );
+    if (!search) {
+      throw new Error("Missing ignored file search");
+    }
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value"
+      )?.set?.call(search, "A*H");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      [...dialog.querySelectorAll("details .settings-name")].map(
+        (item) => item.textContent
+      )
+    ).toStrictEqual(["cache/"]);
+
     postMessage.mockClear();
     const secret = dialog.querySelector<HTMLInputElement>(
       'input[type="checkbox"]'

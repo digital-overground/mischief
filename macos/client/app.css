@@ -290,26 +290,6 @@ body {
 .agent-dialog .action {
   margin-top: 12px;
 }
-.project-flow {
-  width: min(440px, 90vw);
-  max-height: 80vh;
-  overflow-y: auto;
-}
-.project-flow form {
-  display: grid;
-  gap: 8px;
-}
-.project-flow input {
-  width: 100%;
-  padding: 6px;
-  color: var(--hl-fg);
-  background: var(--hl-bg);
-  border: 1px solid var(--hl-border);
-}
-.project-flow .agent-options {
-  max-height: 55vh;
-  overflow-y: auto;
-}
 .diff-overlay {
   position: fixed;
   z-index: 20;

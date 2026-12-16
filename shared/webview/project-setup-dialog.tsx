@@ -22,6 +22,19 @@ const sensitive = (name: string): boolean =>
     name.replace(/\/$/u, "").split("/").at(-1) ?? ""
   );
 
+const matchesPath = (entry: string, terms: string[]): boolean => {
+  const path = entry.toLowerCase();
+  let offset = 0;
+  for (const term of terms) {
+    const match = path.indexOf(term, offset);
+    if (match === -1) {
+      return false;
+    }
+    offset = match + term.length;
+  }
+  return true;
+};
+
 const Info = ({ text }: { text: string }): React.JSX.Element => (
   <button className="setup-info" type="button" aria-label={text} title={text}>
     ⓘ
@@ -39,6 +52,8 @@ const IgnoredFiles = ({
   selected: string[];
   onChange: (selected: string[]) => void;
 }): React.JSX.Element => {
+  const [query, setQuery] = useState("");
+  const terms = query.trim().toLowerCase().split("*").filter(Boolean);
   const renderEntry = (entry: string): React.JSX.Element => (
     <label className="settings-option" key={entry}>
       <input
@@ -57,6 +72,7 @@ const IgnoredFiles = ({
   );
   const prioritized = entries.filter(sensitive);
   const ordinary = entries.filter((entry) => !sensitive(entry));
+  const matches = ordinary.filter((entry) => matchesPath(entry, terms));
   return (
     <div className="project-setup-files">
       <section className="project-setup-common">
@@ -82,7 +98,22 @@ const IgnoredFiles = ({
               <h5>Other ignored items ({ordinary.length})</h5>
             )}
           </summary>
-          {ordinary.map(renderEntry)}
+          <div className="ignored-items-search">
+            <input
+              aria-label="Search other ignored items"
+              placeholder="Search ignored paths…"
+              type="search"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.currentTarget.value);
+              }}
+            />
+          </div>
+          {matches.length > 0 ? (
+            matches.map(renderEntry)
+          ) : (
+            <p className="settings-description">No matching ignored items.</p>
+          )}
         </details>
       ) : null}
     </div>
@@ -183,12 +214,14 @@ const SetupDialog = ({
               <Info text="Copy these currently gitignored files to new Workspaces" />
             </h4>
           )}
-          <IgnoredFiles
-            creating={creating}
-            entries={setup?.entries ?? []}
-            selected={selected}
-            onChange={setSelected}
-          />
+          {setup?.creating === creating ? (
+            <IgnoredFiles
+              creating={creating}
+              entries={setup.entries}
+              selected={selected}
+              onChange={setSelected}
+            />
+          ) : null}
         </section>
         <section className="project-setup-section project-setup-command">
           {creating ? (

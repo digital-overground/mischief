@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import { ignoredWorkspaceFiles } from "../../../shared/projects/git";
 import { isRecord } from "../present";
 import {
   readWorkspaceSettings,
   updateWorkspaceSetting,
 } from "../workspace-settings";
-import { ignoredWorkspaceFiles } from "./git";
 
 const COPY_KEY = "mischief.copyIgnoredItems";
 const SETUP_KEY = "mischief.projectSetup";
@@ -101,15 +101,8 @@ export const previewProjectSetup = async (project: string) => {
     (setup.approvedCommandHash !== setupCommandHash(command) ||
       !matchesSetupHashes(setup.inputHashes, hashes));
   const saved = settings[COPY_KEY];
-  const previous = Array.isArray(saved) ? new Set<unknown>(saved) : null;
-  const selected = entries.filter((entry) =>
-    previous
-      ? previous.has(entry)
-      : !entry.endsWith("/") &&
-        !/^(?:\.env(?:\..*)?|\.envrc(?:\.local)?|.*\.xcconfig)$/u.test(
-          path.basename(entry)
-        )
-  );
+  const previous = new Set<unknown>(Array.isArray(saved) ? saved : []);
+  const selected = entries.filter((entry) => previous.has(entry));
   return { command, entries, hashes, review, selected, suggestions };
 };
 

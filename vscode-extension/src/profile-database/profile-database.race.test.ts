@@ -55,7 +55,8 @@ vi.mock(import("node:fs/promises"), async () => {
   };
 });
 
-const { ProfileDatabase } = await import("./profile-database");
+const { ProfileDatabase } =
+  await import("../../../shared/profile/profile-database");
 
 describe("ProfileDatabase synchronization", () => {
   test("a Workspace write waits for a refresh that already started", async () => {
