@@ -264,6 +264,28 @@ const isHistoryEntry = (value: unknown): value is HistoryEntry =>
   typeof value.sessionId === "string" &&
   (value.title === undefined || typeof value.title === "string") &&
   (value.updatedAt === undefined || typeof value.updatedAt === "string");
+const historyBatchSize = 10;
+const historyPage = (
+  value: unknown
+): {
+  entries: HistoryEntry[];
+  nextCursor: string | null;
+} => {
+  // Older Hosts return the full array and ignore the pagination flag.
+  const page = Array.isArray(value)
+    ? { entries: value, nextCursor: null }
+    : value;
+  if (
+    !isRecord(page) ||
+    !Array.isArray(page.entries) ||
+    !page.entries.every(isHistoryEntry) ||
+    (page.nextCursor !== null &&
+      (typeof page.nextCursor !== "string" || page.nextCursor.length === 0))
+  ) {
+    throw new Error("Mischief Host returned invalid Thread History");
+  }
+  return { entries: page.entries, nextCursor: page.nextCursor };
+};
 const historyTitle = (entry: HistoryEntry): string => {
   const title = entry.title?.trim() ?? "";
   return title.length > 0 ? title : "Untitled Thread";
@@ -694,8 +716,16 @@ const App = (): React.JSX.Element => {
   const [historyWorkspace, setHistoryWorkspace] = useState<string | null>(null);
   const [historyAgent, setHistoryAgent] = useState<AgentId>("magpi-acp");
   const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([]);
+  const [historyLimit, setHistoryLimit] = useState(historyBatchSize);
+  const cachedHistory = useRef<{
+    agent: AgentId;
+    workspace: string;
+    entries: HistoryEntry[];
+  } | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const nextHistoryPage = useRef<(() => void) | null>(null);
   const historyDialog = useRef<HTMLDialogElement>(null);
   const [hostThreads, setHostThreads] = useState<Thread[]>([]);
   const [contextItems, setContextItems] = useState<string[]>([]);
@@ -1070,44 +1100,86 @@ const App = (): React.JSX.Element => {
     dialog.querySelector("h2")?.focus();
   }, [historyWorkspace]);
   useEffect(() => {
+    const cached = cachedHistory.current;
+    setHistoryEntries(
+      cached?.workspace === historyWorkspace && cached.agent === historyAgent
+        ? cached.entries
+        : []
+    );
+    setHistoryLimit(historyBatchSize);
+    setHistoryError("");
+    setHistoryHasMore(false);
+    setHistoryLoading(false);
     let cancelled = false;
-    if (historyWorkspace !== null) {
-      setHistoryEntries([]);
-      setHistoryError("");
+    let loading = false;
+    const load = async (cursor?: string): Promise<void> => {
+      if (loading || cancelled || historyWorkspace === null) {
+        return;
+      }
+      loading = true;
       setHistoryLoading(true);
-      void request<unknown>("agentHistory", {
-        agentId: historyAgent,
-        cwd: historyWorkspace,
-      })
-        .then((value) => {
-          if (!Array.isArray(value) || !value.every(isHistoryEntry)) {
-            throw new Error("Mischief Host returned invalid Thread History");
-          }
-          if (!cancelled) {
-            setHistoryEntries(
-              value
-                .filter((entry: HistoryEntry) => entry.cwd === historyWorkspace)
-                .toSorted((a: HistoryEntry, b: HistoryEntry) =>
-                  (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")
-                )
-            );
-          }
-        })
-        .catch((error: unknown) => {
-          if (!cancelled) {
-            setHistoryError(
-              error instanceof Error ? error.message : String(error)
-            );
-          }
-        })
-        .finally(() => {
-          if (!cancelled) {
-            setHistoryLoading(false);
-          }
-        });
-    }
+      setHistoryError("");
+      try {
+        const page = historyPage(
+          await request<unknown>("agentHistory", {
+            agentId: historyAgent,
+            cwd: historyWorkspace,
+            pageSize: historyBatchSize,
+            paged: true,
+            ...(cursor === undefined ? {} : { cursor }),
+          })
+        );
+        if (cancelled) {
+          return;
+        }
+        const entries = page.entries
+          .filter((entry) => entry.cwd === historyWorkspace)
+          .toSorted((a, b) =>
+            (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")
+          );
+        if (cursor === undefined) {
+          cachedHistory.current = {
+            agent: historyAgent,
+            entries,
+            workspace: historyWorkspace,
+          };
+          setHistoryEntries(entries);
+        } else {
+          setHistoryEntries((current) => [
+            ...new Map(
+              [...current, ...entries].map((entry) => [entry.sessionId, entry])
+            ).values(),
+          ]);
+        }
+        const next = page.nextCursor;
+        nextHistoryPage.current =
+          next === null
+            ? null
+            : () => {
+                void load(next);
+              };
+        setHistoryHasMore(next !== null);
+      } catch (error) {
+        if (!cancelled) {
+          nextHistoryPage.current = () => {
+            void load(cursor);
+          };
+          setHistoryHasMore(true);
+          setHistoryError(
+            error instanceof Error ? error.message : String(error)
+          );
+        }
+      } finally {
+        loading = false;
+        if (!cancelled) {
+          setHistoryLoading(false);
+        }
+      }
+    };
+    void load();
     return () => {
       cancelled = true;
+      nextHistoryPage.current = null;
     };
   }, [historyWorkspace, historyAgent]);
   const closeThread = (thread: Thread): void => {
@@ -1307,6 +1379,16 @@ const App = (): React.JSX.Element => {
           thread.sessionId === entry.sessionId
       )
   );
+  const visibleHistory = availableHistory.slice(0, historyLimit);
+  const hasBufferedHistory = visibleHistory.length < availableHistory.length;
+  const showMoreHistory = (): void => {
+    if (hasBufferedHistory) {
+      setHistoryLimit(visibleHistory.length + historyBatchSize);
+    } else if (!historyLoading && nextHistoryPage.current !== null) {
+      setHistoryLimit(visibleHistory.length + historyBatchSize);
+      nextHistoryPage.current();
+    }
+  };
   const workspaceActions = (
     <div className="workspace-actions">
       <button
@@ -1794,113 +1876,143 @@ const App = (): React.JSX.Element => {
           <h2 id="history-dialog-title" tabIndex={-1}>
             Thread History
           </h2>
-          <label>
-            Agent
-            <select
-              aria-label="History Agent"
-              onChange={(event) => {
-                if (isAgentId(event.currentTarget.value)) {
-                  setHistoryAgent(event.currentTarget.value);
-                }
-              }}
-              value={historyAgent}
-            >
-              {Object.entries(agentConfig).map(([id, agent]) => (
-                <option key={id} value={id}>
-                  {agent.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {historyLoading ? (
-            <p className="history-results" role="status">
-              Loading previous Threads…
-            </p>
-          ) : historyError !== "" ? (
-            <p className="history-results" role="alert">
-              {historyError}
-            </p>
-          ) : (
-            <div className="agent-options history-results">
-              {availableHistory.length === 0 ? (
-                <p>No previous Threads in this Workspace.</p>
-              ) : null}
-              {availableHistory.map((entry) => {
-                const { preview, previewRole } = magpiSessionPreview(
-                  historyAgent === "magpi-acp" ? entry.meta : undefined
-                );
-                return (
-                  <button
-                    key={entry.sessionId}
-                    onClick={() => {
-                      if (
-                        !workspaces.some(
-                          (workspace) => workspace.path === historyWorkspace
-                        )
-                      ) {
-                        setHistoryError("Workspace is no longer active");
-                        return;
-                      }
-                      let adopted = false;
-                      void request<Thread>("threadAdopt", {
-                        agentId: historyAgent,
-                        cwd: historyWorkspace,
-                        sessionId: entry.sessionId,
-                        threadId: crypto.randomUUID(),
-                      })
-                        .then(async (thread) => {
-                          adopted = true;
-                          setSelected(thread.id);
-                          setHistoryWorkspace(null);
-                          return await request("threadRename", {
-                            name: historyTitle(entry)
-                              .replaceAll(/\s+/gu, " ")
-                              .slice(0, 200)
-                              .replace(/[\uD800-\uDBFF]$/u, "")
-                              .trimEnd(),
-                            threadId: thread.id,
-                          });
-                        })
-                        .catch((error: unknown) => {
-                          const message =
-                            error instanceof Error
-                              ? error.message
-                              : String(error);
-                          if (adopted) {
-                            setNotice(message);
-                          } else {
-                            setHistoryError(message);
-                          }
+          <div className="history-agent-row">
+            <label>
+              Agent
+              <select
+                aria-label="History Agent"
+                onChange={(event) => {
+                  if (isAgentId(event.currentTarget.value)) {
+                    setHistoryAgent(event.currentTarget.value);
+                  }
+                }}
+                value={historyAgent}
+              >
+                {Object.entries(agentConfig).map(([id, agent]) => (
+                  <option key={id} value={id}>
+                    {agent.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {availableHistory.length > 0 ? (
+              <span className="history-count" role="status">
+                {hasBufferedHistory ? `${visibleHistory.length} shown · ` : ""}
+                {availableHistory.length} loaded
+              </span>
+            ) : null}
+          </div>
+          <div
+            className="agent-options history-results"
+            onScroll={(event) => {
+              const list = event.currentTarget;
+              if (
+                historyError === "" &&
+                list.scrollHeight - list.scrollTop - list.clientHeight < 80
+              ) {
+                showMoreHistory();
+              }
+            }}
+          >
+            {availableHistory.length === 0 &&
+            !historyLoading &&
+            !historyHasMore &&
+            historyError === "" ? (
+              <p>No previous Threads in this Workspace.</p>
+            ) : null}
+            {visibleHistory.map((entry) => {
+              const { preview, previewRole } = magpiSessionPreview(
+                historyAgent === "magpi-acp" ? entry.meta : undefined
+              );
+              return (
+                <button
+                  key={entry.sessionId}
+                  onClick={() => {
+                    if (
+                      !workspaces.some(
+                        (workspace) => workspace.path === historyWorkspace
+                      )
+                    ) {
+                      setHistoryError("Workspace is no longer active");
+                      return;
+                    }
+                    let adopted = false;
+                    void request<Thread>("threadAdopt", {
+                      agentId: historyAgent,
+                      cwd: historyWorkspace,
+                      sessionId: entry.sessionId,
+                      threadId: crypto.randomUUID(),
+                    })
+                      .then(async (thread) => {
+                        adopted = true;
+                        setSelected(thread.id);
+                        setHistoryWorkspace(null);
+                        return await request("threadRename", {
+                          name: historyTitle(entry)
+                            .replaceAll(/\s+/gu, " ")
+                            .slice(0, 200)
+                            .replace(/[\uD800-\uDBFF]$/u, "")
+                            .trimEnd(),
+                          threadId: thread.id,
                         });
-                    }}
-                    type="button"
-                  >
-                    <span className="history-heading">
-                      <span className="history-title">
-                        {historyTitle(entry)}
-                      </span>
-                      {entry.updatedAt !== undefined &&
-                      Number.isFinite(Date.parse(entry.updatedAt)) ? (
-                        <time
-                          className="history-time"
-                          dateTime={entry.updatedAt}
-                        >
-                          {historyTime(entry.updatedAt)}
-                        </time>
-                      ) : null}
-                    </span>
-                    {preview !== undefined &&
-                    preview.length > 0 &&
-                    previewRole !== undefined ? (
-                      <span className="history-preview">
-                        {previewRole === "user" ? "You" : "Agent"}: {preview}
-                      </span>
+                      })
+                      .catch((error: unknown) => {
+                        const message =
+                          error instanceof Error
+                            ? error.message
+                            : String(error);
+                        if (adopted) {
+                          setNotice(message);
+                        } else {
+                          setHistoryError(message);
+                        }
+                      });
+                  }}
+                  type="button"
+                >
+                  <span className="history-heading">
+                    <span className="history-title">{historyTitle(entry)}</span>
+                    {entry.updatedAt !== undefined &&
+                    Number.isFinite(Date.parse(entry.updatedAt)) ? (
+                      <time className="history-time" dateTime={entry.updatedAt}>
+                        {historyTime(entry.updatedAt)}
+                      </time>
                     ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                  </span>
+                  {preview !== undefined &&
+                  preview.length > 0 &&
+                  previewRole !== undefined ? (
+                    <span className="history-preview">
+                      {previewRole === "user" ? "You" : "Agent"}: {preview}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+            {historyLoading ? (
+              <p className="history-loading" role="status">
+                <span aria-hidden="true" className="thread-operation-spinner" />
+                {historyEntries.length === 0
+                  ? "Loading previous Threads…"
+                  : historyHasMore
+                    ? "Loading more Threads…"
+                    : "Refreshing Thread History…"}
+              </p>
+            ) : null}
+            {historyError !== "" ? <p role="alert">{historyError}</p> : null}
+            {hasBufferedHistory || historyHasMore ? (
+              <button
+                className="history-load-more"
+                disabled={!hasBufferedHistory && historyLoading}
+                onClick={showMoreHistory}
+                type="button"
+              >
+                {hasBufferedHistory || historyError === ""
+                  ? "Load more"
+                  : "Retry loading"}
+              </button>
+            ) : null}
+          </div>
           <button
             className="action"
             onClick={() => {

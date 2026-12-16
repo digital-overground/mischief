@@ -461,6 +461,9 @@ const command = (
       break;
     }
     case "agentHistory": {
+      const paged = "paged" in message && message.paged === true;
+      const cursor = "cursor" in message ? message.cursor : undefined;
+      const pageSize = "pageSize" in message ? message.pageSize : undefined;
       respond(async () => {
         if (
           !acp ||
@@ -470,7 +473,27 @@ const command = (
         ) {
           throw new TypeError("Invalid Agent history request");
         }
-        return await acp.history(agentId, cwd);
+        if (!paged) {
+          return await acp.history(agentId, cwd);
+        }
+        if (
+          cursor !== undefined &&
+          (typeof cursor !== "string" ||
+            cursor.length === 0 ||
+            cursor.length > 4096)
+        ) {
+          throw new TypeError("Invalid Thread History cursor");
+        }
+        if (
+          pageSize !== undefined &&
+          (typeof pageSize !== "number" ||
+            !Number.isSafeInteger(pageSize) ||
+            pageSize < 1 ||
+            pageSize > 50)
+        ) {
+          throw new TypeError("Invalid Thread History page size");
+        }
+        return await acp.historyPage(agentId, cwd, cursor, pageSize);
       });
       break;
     }

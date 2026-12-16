@@ -139,14 +139,21 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   const m = JSON.parse(line);
   if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } } });
   else if (m.method === "session/list") {
+    if (m.params._meta?.["magpi-acp/history-page-size"] !== 10) throw new Error("Host did not request ten Agent history entries");
     const now = Date.now();
-    setTimeout(() => send({ id: m.id, result: { sessions: [
+    const sessions = [
       { cwd: m.params.cwd, sessionId: "history-session", title: "Previous smoke Thread\n" + "x".repeat(220), updatedAt: new Date(now).toISOString(), _meta: { magPiAcp: { preview: "Review the login cache", previewRole: "user" } } },
       { cwd: m.params.cwd, sessionId: "history-minutes", title: "Minutes ago", updatedAt: new Date(now - 13 * 60_000).toISOString() },
       { cwd: m.params.cwd, sessionId: "history-hours", title: "Hours ago", updatedAt: new Date(now - 2 * 3_600_000).toISOString(), _meta: { magPiAcp: { preview: "Cache review complete", previewRole: "assistant" } } },
       { cwd: m.params.cwd, sessionId: "history-days", title: "Days ago", updatedAt: new Date(now - 4 * 86_400_000).toISOString() },
       { cwd: m.params.cwd, sessionId: "history-date", title: "Older date", updatedAt: new Date(now - 7 * 86_400_000).toISOString() },
-    ] } }), 750);
+      ...Array.from({ length: 24 }, (_, index) => ({ cwd: m.params.cwd, sessionId: "history-overflow-" + index, title: "Long History " + index + " " + "x".repeat(240), _meta: { magPiAcp: { preview: "y".repeat(400), previewRole: "user" } } })),
+    ];
+    const more = m.params.cursor === "next-history-page";
+    setTimeout(() => send({ id: m.id, result: {
+      sessions: more ? sessions.slice(20) : sessions.slice(0, 20),
+      nextCursor: more ? null : "next-history-page",
+    } }), more ? 2400 : 750);
   } else if (m.method === "session/load") {
     send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "skill:review", description: "Review changes" }] } } });
     send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: "usage_update", used: 25, size: 100 } } });

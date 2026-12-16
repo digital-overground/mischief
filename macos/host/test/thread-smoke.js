@@ -1092,32 +1092,29 @@ if (!(historyAction instanceof HTMLButtonElement)) {
 historyAction.click();
 await waitFor(
   () =>
-    document.querySelector('#history-dialog[open] [role="status"]') !== null,
+    document.querySelector(
+      "#history-dialog[open] .history-loading .thread-operation-spinner"
+    ) !== null,
   "Thread History did not show its loading state"
 );
 const historyDialog = document.querySelector("#history-dialog[open]");
-const historyStatus = historyDialog?.querySelector('[role="status"]');
-if (!historyDialog || !historyStatus) {
+const historyStatus = historyDialog?.querySelector(".history-loading");
+const historyResults = historyDialog?.querySelector(".history-results");
+if (!historyDialog || !historyStatus || !historyResults) {
   throw new Error("Thread History loading state missing");
 }
 const loadingBounds = historyDialog.getBoundingClientRect();
 const statusBounds = historyStatus.getBoundingClientRect();
-const statusRange = document.createRange();
-statusRange.selectNodeContents(historyStatus);
-const textBounds = statusRange.getBoundingClientRect();
+const resultsBounds = historyResults.getBoundingClientRect();
 check(
   Math.abs(
-    textBounds.x +
-      textBounds.width / 2 -
-      (statusBounds.x + statusBounds.width / 2)
-  ) < 1 &&
-    Math.abs(
-      textBounds.y +
-        textBounds.height / 2 -
-        (statusBounds.y + statusBounds.height / 2)
-    ) < 2 &&
+    statusBounds.y +
+      statusBounds.height / 2 -
+      (resultsBounds.y + resultsBounds.height / 2)
+  ) < 2 &&
+    getComputedStyle(historyStatus).justifyContent === "center" &&
     document.activeElement?.id === "history-dialog-title",
-  "Thread History loading text was not centered or the title did not receive focus"
+  "Thread History loading indicator was not centered or the title did not receive focus"
 );
 await waitFor(
   () =>
@@ -1133,6 +1130,11 @@ check(
   loadedBounds.width === loadingBounds.width &&
     loadedBounds.height === loadingBounds.height,
   "Thread History resized after loading"
+);
+check(
+  historyResults.scrollHeight > historyResults.clientHeight &&
+    historyResults.scrollWidth === historyResults.clientWidth,
+  "Long Thread History results should scroll vertically, not horizontally"
 );
 /** @param {string} title - Thread title to find. */
 const historyRow = (title) =>
@@ -1155,6 +1157,38 @@ check(
     historyRow("Older date")?.querySelector(".history-time")?.textContent ===
       new Date(Date.now() - 7 * 86_400_000).toLocaleDateString(),
   "Thread History omitted message previews or extension time labels"
+);
+check(
+  historyDialog.querySelector(".history-count")?.textContent ===
+    "10 shown · 20 loaded" && historyRow("Long History 5") === undefined,
+  "Thread History did not limit the first view to 10 rows"
+);
+const scrollHistoryToEnd = () => {
+  historyResults.scrollTop = historyResults.scrollHeight;
+  historyResults.dispatchEvent(new Event("scroll", { bubbles: true }));
+};
+scrollHistoryToEnd();
+await waitFor(
+  () =>
+    historyDialog.querySelector(".history-count")?.textContent ===
+      "20 loaded" &&
+    historyRow("Long History 14") !== undefined &&
+    historyDialog.querySelector(".history-loading") === null,
+  "Scrolling did not reveal the buffered results first"
+);
+scrollHistoryToEnd();
+await waitFor(
+  () =>
+    historyDialog.querySelector(
+      ".history-loading .thread-operation-spinner"
+    ) !== null && historyRow("Previous smoke Thread") !== undefined,
+  "Scrolling did not start loading more history while keeping the first page visible"
+);
+await waitFor(
+  () =>
+    historyDialog.querySelector(".history-count")?.textContent ===
+      "29 loaded" && historyRow("Long History 23") !== undefined,
+  "Thread History did not append the second page"
 );
 const previousThread = historyRow("Previous smoke Thread");
 if (!(previousThread instanceof HTMLButtonElement)) {

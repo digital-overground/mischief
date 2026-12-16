@@ -16,6 +16,7 @@ import type {
   HostAcpSession,
   HostAgentLaunch,
   HostHistoryEntry,
+  HostHistoryPage,
   HostPromptImage,
 } from "./acp.js";
 
@@ -177,6 +178,20 @@ export class HostAcpManager {
   async history(agentId: string, cwd: string): Promise<HostHistoryEntry[]> {
     const connection = await this.connection(agentId, cwd);
     return await connection.history(cwd);
+  }
+
+  async historyPage(
+    agentId: string,
+    cwd: string,
+    cursor?: string,
+    pageSize?: number
+  ): Promise<HostHistoryPage> {
+    const connection = await this.connection(agentId, cwd);
+    return await connection.historyPage(
+      cwd,
+      cursor,
+      agentId === "magpi-acp" ? pageSize : undefined
+    );
   }
 
   async load(

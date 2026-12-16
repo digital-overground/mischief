@@ -48,6 +48,11 @@ export interface HostHistoryEntry {
   updatedAt?: string;
 }
 
+export interface HostHistoryPage {
+  entries: HostHistoryEntry[];
+  nextCursor: string | null;
+}
+
 export interface HostPromptImage {
   data: string;
   mimeType: string;
@@ -295,38 +300,54 @@ export class HostAcpConnection {
   }
 
   async history(cwd: string): Promise<HostHistoryEntry[]> {
+    const entries: HostHistoryEntry[] = [];
+    let cursor: string | null = null;
+    do {
+      // Pages are cursor-dependent and must remain sequential.
+      // oxlint-disable-next-line no-await-in-loop
+      const page = await this.historyPage(cwd, cursor ?? undefined);
+      entries.push(...page.entries);
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    return entries;
+  }
+
+  async historyPage(
+    cwd: string,
+    cursor?: string,
+    pageSize?: number
+  ): Promise<HostHistoryPage> {
     return await this.call(async () => {
       const agent = await this.agent();
       if (!this.supportsHistory) {
         throw new Error("This Agent does not support Thread History");
       }
-      const entries: HostHistoryEntry[] = [];
-      let cursor: string | undefined;
-      do {
-        // Pages are cursor-dependent and must remain sequential.
-        // oxlint-disable-next-line no-await-in-loop
-        const page = await agent.request(methods.agent.session.list, {
-          cwd,
-          ...(cursor === undefined ? {} : { cursor }),
-        });
-        entries.push(
-          ...page.sessions
-            .filter((session) => session.cwd === cwd)
-            .map((session) => ({
-              cwd: session.cwd,
-              ...(session._meta === undefined ? {} : { meta: session._meta }),
-              sessionId: session.sessionId,
-              ...(typeof session.title === "string"
-                ? { title: session.title }
-                : {}),
-              ...(typeof session.updatedAt === "string"
-                ? { updatedAt: session.updatedAt }
-                : {}),
-            }))
-        );
-        cursor = page.nextCursor ?? undefined;
-      } while (cursor !== undefined && cursor.length > 0);
-      return entries;
+      const page = await agent.request(methods.agent.session.list, {
+        cwd,
+        ...(cursor === undefined ? {} : { cursor }),
+        ...(pageSize === undefined
+          ? {}
+          : { _meta: { "magpi-acp/history-page-size": pageSize } }),
+      });
+      if (cursor !== undefined && page.nextCursor === cursor) {
+        throw new Error("Agent returned the same Thread History cursor twice");
+      }
+      return {
+        entries: page.sessions
+          .filter((session) => session.cwd === cwd)
+          .map((session) => ({
+            cwd: session.cwd,
+            ...(session._meta === undefined ? {} : { meta: session._meta }),
+            sessionId: session.sessionId,
+            ...(typeof session.title === "string"
+              ? { title: session.title }
+              : {}),
+            ...(typeof session.updatedAt === "string"
+              ? { updatedAt: session.updatedAt }
+              : {}),
+          })),
+        nextCursor: page.nextCursor === "" ? null : (page.nextCursor ?? null),
+      };
     });
   }
 

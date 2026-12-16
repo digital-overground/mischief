@@ -221,28 +221,53 @@ body {
 }
 #history-dialog[open] {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
 }
 #history-dialog-title:focus {
   outline: none;
 }
+.history-agent-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.history-count {
+  color: var(--hl-fg-dim);
+  font-size: 11px;
+}
 .history-results {
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overflow-wrap: anywhere;
 }
 .history-results.agent-options {
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
 }
-.agent-dialog .history-results[role="status"] {
-  display: grid;
+.history-results:has(> .history-loading:first-child) {
+  align-content: center;
+}
+.agent-dialog .history-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   margin: 0;
-  place-items: center;
-  text-align: center;
+  padding: 8px;
+}
+.history-loading .thread-operation-spinner {
+  color: var(--hl-accent);
 }
 #history-dialog .agent-options button {
   display: grid;
   min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
+}
+#history-dialog .history-load-more {
+  text-align: center;
+  color: var(--hl-accent);
 }
 .history-heading {
   display: flex;
