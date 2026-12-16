@@ -856,6 +856,85 @@ describe("React webview", () => {
     }
   });
 
+  test("keeps independent themes and follows VS Code mode and high contrast", async () => {
+    const unmount = await renderApp();
+    const { dataset } = document.documentElement;
+    const buttons = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        ".appearance-settings button"
+      ),
+    ];
+    const transitions: string[] = [];
+    const record = () => {
+      transitions.push(`${dataset.colorScheme}/${dataset.palette}`);
+    };
+    const click = (label: string) => {
+      const button = buttons.find((item) =>
+        (
+          item.querySelector(".appearance-caption") ?? item
+        ).textContent?.startsWith(label)
+      );
+      if (!button) {
+        throw new Error(`Missing appearance button: ${label}`);
+      }
+      act(() => {
+        button.click();
+      });
+    };
+    try {
+      record();
+      click("For Visibility");
+      record();
+      expect(postMessage).toHaveBeenLastCalledWith({
+        type: "setAppearance",
+        value: {
+          dark: "tokyo-night-storm",
+          light: "sandstone",
+          mode: "system",
+        },
+      });
+      const setHostTheme = async (className: string) => {
+        await act(async () => {
+          document.body.className = className;
+          await Promise.resolve();
+        });
+        record();
+      };
+      await setHostTheme("vscode-light");
+      click("dark");
+      click("You’re Absolutely Right");
+      record();
+      click("light");
+      record();
+      await setHostTheme("vscode-high-contrast-light");
+      await setHostTheme("vscode-dark");
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: {
+              type: "appearance",
+              value: { dark: "sandstone", light: "daylight", mode: "dark" },
+            },
+          })
+        );
+      });
+      record();
+      expect(transitions).toStrictEqual([
+        "dark/tokyo-night-storm",
+        "dark/tokyo-night-storm",
+        "light/sandstone",
+        "dark/dusk",
+        "light/sandstone",
+        "light/vscode-contrast",
+        "light/sandstone",
+        "dark/tokyo-night-storm",
+      ]);
+    } finally {
+      await unmount();
+      document.body.className = "";
+    }
+  });
+
   test("opens Settings and toggles Workspace window colors", async () => {
     const unmount = await renderApp();
     const dialog =
@@ -2482,7 +2561,8 @@ describe("React webview", () => {
       threadCloseButtons: document.querySelectorAll(
         '.workspace-node.current .thread-row [aria-label="Close Thread"]'
       ).length,
-      untitledButtons: document.querySelectorAll("button:not([title])").length,
+      untitledButtons: document.querySelectorAll("main button:not([title])")
+        .length,
     }).toStrictEqual({
       expandableRows: 1,
       menuTriggers: 1,

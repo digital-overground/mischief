@@ -322,6 +322,9 @@ export const activate = async (
       if (event.affectsConfiguration("mischief.fontFamily")) {
         view.configurationChanged();
       }
+      if (event.affectsConfiguration("mischief.appearance")) {
+        view.appearanceChanged();
+      }
       if (event.affectsConfiguration("mischief.defaultAgent")) {
         threads.setPreferredAgent(
           configuredAvailableAgent(hostAgents, appSettings?.defaultAgent)

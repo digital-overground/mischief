@@ -1,10 +1,10 @@
 * {
   box-sizing: border-box;
 }
-body {
+:root:not([data-palette="vscode-contrast"]) body {
   --vscode-button-background: var(--hl-accent) !important;
   --vscode-button-border: var(--hl-border) !important;
-  --vscode-button-foreground: var(--hl-bg-alt) !important;
+  --vscode-button-foreground: var(--hl-on-accent, var(--hl-bg-alt)) !important;
   --vscode-button-secondaryBackground: var(--hl-border) !important;
   --vscode-button-secondaryForeground: var(--hl-fg) !important;
   --vscode-charts-blue: var(--hl-accent) !important;
@@ -38,6 +38,8 @@ body {
   --vscode-toolbar-hoverBackground: var(--hl-accent-dim) !important;
   --vscode-widget-border: var(--hl-border) !important;
   --vscode-widget-shadow: var(--hl-shadow) !important;
+}
+body {
   margin: 0;
   height: 100vh;
   padding: 0;
@@ -48,7 +50,7 @@ body {
   font-size: 13px;
 }
 ::selection {
-  color: var(--hl-fg);
+  color: var(--hl-on-accent, var(--hl-fg));
   background: var(--hl-selection);
 }
 #root {
@@ -133,8 +135,132 @@ dialog.project-flow::backdrop {
   box-shadow: 0 4px 16px var(--vscode-widget-shadow);
 }
 #settings-dialog {
-  width: min(520px, calc(100vw - 24px));
+  width: min(600px, calc(100vw - 24px));
+  font-size: 15px;
 }
+.appearance-settings {
+  padding: 12px;
+  border-bottom: 1px solid var(--hl-border);
+}
+.appearance-heading,
+.appearance-modes,
+.appearance-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  justify-content: space-between;
+}
+.appearance-heading h3,
+.appearance-group h4 {
+  margin: 0;
+}
+.appearance-description {
+  margin: 4px 0 0;
+  color: var(--hl-fg-dim);
+}
+.appearance-group {
+  margin-top: 12px;
+  container-type: inline-size;
+}
+.appearance-group h4,
+.appearance-modes button {
+  text-transform: capitalize;
+}
+.appearance-group h4 span,
+.appearance-caption span {
+  color: var(--hl-accent);
+  font-size: 0.85em;
+}
+.appearance-group h4 span {
+  margin-inline-start: 4px;
+}
+.appearance-cards {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+}
+@container (min-width: 340px) {
+  .appearance-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.appearance-modes button,
+.appearance-card {
+  border: 1px solid var(--hl-border);
+  border-radius: 6px;
+  background: var(--hl-bg-alt);
+  color: var(--hl-fg);
+  cursor: pointer;
+  font: inherit;
+}
+.appearance-modes button {
+  padding: 3px 6px;
+}
+.appearance-card {
+  padding: 0;
+  overflow: hidden;
+  text-align: start;
+}
+.appearance-settings button[aria-pressed="true"] {
+  border-color: var(--hl-accent);
+  font-weight: 600;
+}
+.appearance-settings button:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+.appearance-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 36%) minmax(0, 1fr);
+  background: var(--hl-bg);
+  color: var(--hl-fg);
+  font-size: 11px;
+  font-weight: 400;
+}
+.appearance-sidebar,
+.appearance-thread {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 6px;
+}
+.appearance-sidebar {
+  background: var(--hl-bg-alt);
+  border-inline-end: 1px solid var(--hl-border);
+}
+.appearance-sidebar small {
+  color: var(--hl-fg-dim);
+  text-transform: uppercase;
+}
+.appearance-sidebar span,
+.appearance-thread code,
+.appearance-thread > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: 3px;
+  padding: 2px 3px;
+}
+.appearance-sidebar span {
+  background: var(--hl-accent-dim);
+}
+.appearance-thread code,
+.appearance-thread > span {
+  border: 1px solid var(--hl-border);
+  background: var(--hl-bg-alt);
+}
+.appearance-thread b {
+  color: var(--hl-accent-alt);
+}
+.appearance-preview i {
+  color: var(--hl-accent);
+  font-style: normal;
+}
+.appearance-caption {
+  padding: 4px 6px;
+}
+
 #project-setup-dialog {
   height: min(560px, 80vh);
 }
@@ -310,12 +436,16 @@ dialog.project-flow::backdrop {
   flex: 1;
   font-size: 13px;
 }
+#settings-dialog .settings-header h2,
 #project-setup-dialog .settings-header h2 {
   font-size: 18px;
   font-weight: 700;
 }
 .settings-header .icon {
   font-size: 18px;
+}
+#settings-dialog .settings-header .icon {
+  font-size: 20px;
 }
 .settings-option {
   padding: 14px 12px;
@@ -340,7 +470,7 @@ dialog.project-flow::backdrop {
 .default-agent-option .config-trigger {
   width: 12em;
   max-width: 180px;
-  font-size: 13px;
+  font-size: inherit;
 }
 .settings-name,
 .settings-description {
@@ -355,13 +485,19 @@ dialog.project-flow::backdrop {
   font-size: 11px;
   line-height: 1.4;
 }
+#settings-dialog .settings-description,
+#settings-dialog .default-agent-menu .config-menu-title,
+#settings-dialog .default-agent-menu [role="option"],
+#settings-dialog .settings-agent .action {
+  font-size: 13px;
+}
 .settings-agents {
   padding: 12px;
   border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
 }
 .settings-agents h3 {
   margin: 0 0 10px;
-  font-size: 13px;
+  font-size: 17px;
 }
 .settings-agent + .settings-agent {
   margin-top: 12px;
@@ -1817,13 +1953,8 @@ pre {
 .markdown .shiki span {
   color: var(--shiki-light);
 }
-body:is(.vscode-dark, .vscode-high-contrast, [data-color-scheme="dark"])
-  .markdown
-  .shiki,
-body:is(.vscode-dark, .vscode-high-contrast, [data-color-scheme="dark"])
-  .markdown
-  .shiki
-  span {
+:root:not([data-color-scheme="light"]) .markdown .shiki,
+:root:not([data-color-scheme="light"]) .markdown .shiki span {
   color: var(--shiki-dark);
 }
 .markdown .shiki {

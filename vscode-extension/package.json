@@ -177,6 +177,12 @@
           "type": "object",
           "description": "Project-specific setup command, approval, and input hashes. Edit with the Mischief Project setup dialog; stored in the Project root's .vscode/settings.json."
         },
+        "mischief.appearance": {
+          "type": "object",
+          "scope": "application",
+          "description": "Mischief color mode and independent light and dark themes. Edit from Mischief Settings.",
+          "default": {}
+        },
         "mischief.fontFamily": {
           "type": "string",
           "default": "",

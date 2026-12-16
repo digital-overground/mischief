@@ -10,6 +10,7 @@ import type { ProfileDatabase } from "../../shared/profile/profile-database";
 import { copyIgnoredWorkspaceFiles } from "../../shared/projects/git";
 import { issueKickoffPrompt } from "../../shared/projects/workspace-kickoff";
 import type { WorkspaceIssue } from "../../shared/projects/workspace-kickoff";
+import { resolveAppearance } from "../../shared/theme/appearance";
 import {
   historyBatchSize,
   reopenThread,
@@ -583,6 +584,16 @@ export class MischiefView implements vscode.WebviewViewProvider {
     this.render();
   }
 
+  appearanceChanged(): void {
+    const postMessage = this.view?.webview.postMessage.bind(this.view.webview);
+    void postMessage?.({
+      type: "appearance",
+      value: resolveAppearance(
+        vscode.workspace.getConfiguration("mischief").get("appearance")
+      ),
+    } satisfies HostToWebviewMessage);
+  }
+
   setAllExpanded(expanded: boolean): void {
     const postMessage = this.view?.webview.postMessage.bind(this.view.webview);
     void postMessage?.({
@@ -781,6 +792,9 @@ export class MischiefView implements vscode.WebviewViewProvider {
       if (data.type === "setTodoExtensionEnabled") {
         this.showSettings();
       }
+      if (data.type === "setAppearance") {
+        this.appearanceChanged();
+      }
       void vscode.window.showErrorMessage(
         `Mischief: ${error instanceof Error ? error.message : String(error)}`
       );
@@ -793,6 +807,17 @@ export class MischiefView implements vscode.WebviewViewProvider {
     if (data.type === "ready") {
       this.threads.markViewed();
       this.render();
+      this.appearanceChanged();
+      return true;
+    }
+    if (data.type === "setAppearance") {
+      await vscode.workspace
+        .getConfiguration("mischief")
+        .update(
+          "appearance",
+          resolveAppearance(data.value),
+          vscode.ConfigurationTarget.Global
+        );
       return true;
     }
     if (
@@ -851,15 +876,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
       return true;
     }
     if (data.type === "threadHistory") {
-      const { workspace } = this.threads.snapshot();
-      const webview = this.view?.webview;
-      const send = webview?.postMessage.bind(webview);
-      if (isNonEmpty(workspace)) {
-        void send?.({
-          type: "showThreadHistory",
-          workspace,
-        } satisfies HostToWebviewMessage);
-      }
+      this.showThreadHistory();
       return true;
     }
     if (data.type === "setupContinue") {
@@ -921,6 +938,18 @@ export class MischiefView implements vscode.WebviewViewProvider {
       throw error;
     }
     return true;
+  }
+
+  private showThreadHistory(): void {
+    const { workspace } = this.threads.snapshot();
+    const webview = this.view?.webview;
+    const send = webview?.postMessage.bind(webview);
+    if (isNonEmpty(workspace)) {
+      void send?.({
+        type: "showThreadHistory",
+        workspace,
+      } satisfies HostToWebviewMessage);
+    }
   }
 
   private async threadHistory(

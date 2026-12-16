@@ -160,7 +160,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     }
     private var clientAssets: URL { devClientAssets ?? Bundle.main.resourceURL! }
     private var clientPage: URL { clientAssets.appendingPathComponent("index.html") }
-    private lazy var themeCSS = (try? String(contentsOf: clientAssets.appendingPathComponent("theme.css"), encoding: .utf8)) ?? ""
     private var window: NSWindow?
     private var webView: WKWebView?
     private var host: FileHandle?
@@ -321,7 +320,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "Mischief"
             window.titlebarAppearsTransparent = true
-            window.appearance = NSAppearance(named: .darkAqua)
             window.minSize = NSSize(width: 900, height: 600)
             window.isReleasedWhenClosed = false
             window.center()
@@ -330,7 +328,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             }
             let content = NSView()
             content.wantsLayer = true
-            content.layer?.backgroundColor = themeColor("bg-alt", fallback: .windowBackgroundColor).cgColor
             window.contentView = content
             web.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(web)
@@ -350,12 +347,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         if !backgroundSmoke { NSApp.activate(ignoringOtherApps: true) }
     }
 
-    private func themeColor(_ name: String, fallback: NSColor) -> NSColor {
-        guard let declaration = themeCSS.split(separator: "\n").first(where: {
-            $0.trimmingCharacters(in: .whitespaces).hasPrefix("--hl-\(name):")
-        }), let hex = declaration.split(separator: "#").last?.prefix(6),
-              let value = UInt32(hex, radix: 16) else { return fallback }
-        return NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255, green: CGFloat((value >> 8) & 255) / 255, blue: CGFloat(value & 255) / 255, alpha: 1)
+    private func updateWindowAppearance(_ body: [String: Any]) {
+        guard let mode = body["mode"] as? String, ["system", "light", "dark"].contains(mode),
+              let background = body["background"] as? String, background.count == 7,
+              background.first == "#", let value = UInt32(background.dropFirst(), radix: 16) else { return }
+        window?.appearance = mode == "system" ? nil : NSAppearance(named: mode == "dark" ? .darkAqua : .aqua)
+        window?.contentView?.layer?.backgroundColor = NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255, green: CGFloat((value >> 8) & 255) / 255, blue: CGFloat(value & 255) / 255, alpha: 1).cgColor
     }
 
     private func restartHost() {
@@ -474,9 +471,24 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         guard let body = message.body as? [String: Any], body["type"] as? String == "command", let action = body["action"] as? String else { return }
         switch action {
         case "ready":
+            if message.frameInfo.isMainFrame, !backgroundSmoke,
+               let saved = UserDefaults.standard.dictionary(forKey: "MischiefAppearance"),
+               let data = try? JSONSerialization.data(withJSONObject: ["type": "appearance", "value": saved]) {
+                forwardHostMessage(data)
+            }
             // Reconnect only the client so snapshots and pending interactions reach the mounted page.
             if let host { hostDisconnected(host) }
             if installedHost != nil { startHost() } else { updatePage() }
+        case "appearanceChanged":
+            guard message.frameInfo.isMainFrame, message.webView === webView else { return }
+            updateWindowAppearance(body)
+        case "setAppearance":
+            guard message.frameInfo.isMainFrame, message.webView === webView, !backgroundSmoke,
+                  let value = body["value"] as? [String: String], value.count == 3,
+                  let mode = value["mode"], ["system", "light", "dark"].contains(mode),
+                  let light = value["light"], light.count <= 32,
+                  let dark = value["dark"], dark.count <= 32 else { return }
+            UserDefaults.standard.set(value, forKey: "MischiefAppearance")
         case "copyTranscriptText":
             guard message.frameInfo.isMainFrame, message.webView === webView else { return }
             copyTranscriptText(body)

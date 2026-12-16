@@ -4,6 +4,8 @@ import type { ReactNode, RefObject } from "react";
 import agentConfig from "../agents/config.json";
 import type { AgentStatus } from "../agents/status";
 import { SvgIcon } from "../icons/icon";
+import { AppearanceControls } from "./appearance";
+import type { AppearanceSettings } from "./appearance";
 import type { AgentId } from "./config-control";
 import { AgentIcon } from "./thread/agent-icon";
 
@@ -180,6 +182,7 @@ export type SettingsAction =
 
 export const SettingsPanel = ({
   agents,
+  appearance,
   assignWorkspaceColors,
   children,
   defaultAgent,
@@ -190,6 +193,7 @@ export const SettingsPanel = ({
   todoEnabled,
 }: {
   agents: AgentStatus[];
+  appearance: AppearanceSettings;
   assignWorkspaceColors: boolean;
   children?: ReactNode;
   defaultAgent: string;
@@ -212,6 +216,7 @@ export const SettingsPanel = ({
         ×
       </button>
     </div>
+    <AppearanceControls {...appearance} />
     <fieldset className="settings-fields" disabled={disabled}>
       <label className="settings-option">
         <input
