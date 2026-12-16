@@ -224,84 +224,124 @@ describe("view provider", () => {
     }
   });
 
-  test("saves Project setup defaults independently of a new Workspace", async () => {
-    const root = await realpath(
-      await mkdtemp(path.join(os.tmpdir(), "mischief-project-defaults-"))
-    );
-    try {
-      await exec("git", ["-C", root, "init"]);
-      const current = {
-        ahead: 0,
-        behind: 0,
-        changes: 0,
-        current: true,
-        linked: true,
-        name: "project",
-        path: root,
-      };
-      let receive: ((message: unknown) => void) | undefined;
-      const provider = new MischiefView(
-        testValue<never>({
-          open: async () =>
-            await Promise.resolve(
-              projectsFixture({
-                projects: [{ root, workspaces: [current] }],
-                ungrouped: [],
-              })
-            ),
-        }),
-        testValue<never>({
-          onChange: vi.fn<() => void>(),
-          openWorkspace: vi.fn<() => Promise<void>>(async () => {
-            await Promise.resolve();
+  test.each(["unchanged", "removed ignored file", "changed setup input"])(
+    "revalidates Project defaults before saving (%s)",
+    async (scenario) => {
+      const root = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), "mischief-project-defaults-"))
+      );
+      try {
+        await exec("git", ["-C", root, "init"]);
+        await writeFile(path.join(root, ".gitignore"), "notes.txt\n");
+        const ignored = path.join(root, "notes.txt");
+        await writeFile(ignored, "Local notes");
+        vscode.showErrorMessage.mockClear();
+        const postMessage = vi.fn<(message: unknown) => void>();
+        const current = {
+          ahead: 0,
+          behind: 0,
+          changes: 0,
+          current: true,
+          linked: true,
+          name: "project",
+          path: root,
+        };
+        let receive: ((message: unknown) => void) | undefined;
+        const provider = new MischiefView(
+          testValue<never>({
+            open: async () =>
+              await Promise.resolve(
+                projectsFixture({
+                  projects: [{ root, workspaces: [current] }],
+                  ungrouped: [],
+                })
+              ),
           }),
-          snapshot: () => ({ threads: [] }),
-        }),
-        testValue<never>({ fsPath: process.cwd() }),
-        testValue<never>({
-          get: (_key: string, fallback: unknown) => fallback,
-        }),
-        testValue<never>(profileDatabase())
-      );
-      await provider.initialize(root);
-      await provider.resolveWebviewView(
-        testValue<never>({
-          onDidDispose: vi.fn<() => void>(),
-          webview: {
-            asWebviewUri: (uri: { fsPath: string }) => ({
-              toString: () => `webview:${uri.fsPath}`,
+          testValue<never>({
+            onChange: vi.fn<() => void>(),
+            openWorkspace: vi.fn<() => Promise<void>>(async () => {
+              await Promise.resolve();
             }),
-            cspSource: "webview-csp",
-            html: "",
-            onDidReceiveMessage: (listener: (message: unknown) => void) => {
-              receive = listener;
+            snapshot: () => ({ threads: [] }),
+          }),
+          testValue<never>({ fsPath: process.cwd() }),
+          testValue<never>({
+            get: (_key: string, fallback: unknown) => fallback,
+          }),
+          testValue<never>(profileDatabase())
+        );
+        await provider.initialize(root);
+        await provider.resolveWebviewView(
+          testValue<never>({
+            onDidDispose: vi.fn<() => void>(),
+            webview: {
+              asWebviewUri: (uri: { fsPath: string }) => ({
+                toString: () => `webview:${uri.fsPath}`,
+              }),
+              cspSource: "webview-csp",
+              html: "",
+              onDidReceiveMessage: (listener: (message: unknown) => void) => {
+                receive = listener;
+              },
+              options: {},
+              postMessage,
             },
-            options: {},
-            postMessage: (message: { type: string }) => {
-              if (message.type === "showProjectSetup") {
-                receive?.({
-                  command: "pnpm install",
-                  project: root,
-                  selected: [],
-                  type: "saveProjectSetup",
-                });
-              }
-            },
-          },
-        })
-      );
-      receive?.({ path: root, type: "projectSetup" });
-      await vi.waitFor(async () => {
-        const { settings } = await readWorkspaceSettings(root);
-        expect(settings["mischief.projectSetup"]).toMatchObject({
-          command: "pnpm install",
+          })
+        );
+        receive?.({ path: root, type: "projectSetup" });
+        await vi.waitFor(() => {
+          expect(postMessage).toHaveBeenCalledWith(
+            expect.objectContaining({
+              entries: ["notes.txt"],
+              type: "showProjectSetup",
+            })
+          );
         });
-        expect(settings["mischief.copyIgnoredItems"]).toStrictEqual([]);
-      });
-    } finally {
-      await rm(root, { force: true, recursive: true });
+        const { hashes } = await projectSetupInputs(root);
+        if (scenario === "removed ignored file") {
+          await rm(ignored);
+        } else if (scenario === "changed setup input") {
+          await writeFile(path.join(root, "package.json"), "{}");
+        }
+        receive?.({
+          command: "pnpm install",
+          project: root,
+          selected: ["notes.txt"],
+          type: "saveProjectSetup",
+        });
+        const expected =
+          scenario === "unchanged"
+            ? {
+                errors: [],
+                settings: {
+                  "mischief.copyIgnoredItems": ["notes.txt"],
+                  "mischief.projectSetup": {
+                    approvedCommandHash: setupCommandHash("pnpm install"),
+                    command: "pnpm install",
+                    inputHashes: hashes,
+                  },
+                },
+              }
+            : {
+                errors: [
+                  [
+                    "Mischief: Project inputs changed while reviewing; reopen Project Settings",
+                  ],
+                ],
+                settings: {},
+              };
+        await vi.waitFor(async () => {
+          const { settings } = await readWorkspaceSettings(root);
+          expect({
+            errors: vscode.showErrorMessage.mock.calls,
+            settings,
+          }).toStrictEqual(expected);
+        });
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
     }
-  });
+  );
 
   test("uses Project defaults without saving new Workspace overrides", async () => {
     const parent = await mkdtemp(path.join(os.tmpdir(), "mischief-picker-"));
