@@ -25,6 +25,7 @@ export interface NavigatorWorkspace {
   ahead: number;
   behind: number;
   current: boolean;
+  projectHue?: number;
   projectRoot?: string;
 }
 export interface NavigatorProjects {
@@ -572,10 +573,21 @@ const WorkspaceInventory = ({
           const folded = workspaces.filter(
             (workspace) => !visible.includes(workspace)
           );
+          const hue = workspaces[0]?.projectHue;
           return (
             <section className="workspace-project" key={root}>
               <h3 title={root}>
-                <SvgIcon kind="folderGit2" /> {folderName(root)}
+                <span
+                  className="project-color-marker"
+                  style={
+                    hue === undefined
+                      ? undefined
+                      : { color: `hsl(${hue} 70% 62%)` }
+                  }
+                >
+                  <SvgIcon kind="folderGit2" />
+                </span>{" "}
+                {folderName(root)}
               </h3>
               {visible.map(render)}
               {folded.length > 0 ? (

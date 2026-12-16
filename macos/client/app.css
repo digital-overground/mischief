@@ -362,17 +362,48 @@ body {
   color: var(--hl-warning);
   text-transform: capitalize;
 }
-.diagnostics {
-  padding: 8px 16px;
+.mac-status-bar {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 16px;
   border-top: 1px solid var(--hl-border);
   color: var(--hl-fg-dim);
   font-size: 11px;
 }
-.diagnostics summary {
-  cursor: pointer;
+.app-settings-toggle {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  padding: 0;
+  color: inherit;
 }
-.diagnostics p {
-  margin: 8px 0;
+.app-settings-toggle svg {
+  width: 16px;
+  height: 16px;
+}
+.settings-diagnostics {
+  padding: 12px;
+}
+.settings-diagnostics h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.settings-diagnostics dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+}
+.settings-diagnostics dt {
+  color: var(--hl-fg-dim);
+}
+.settings-diagnostics dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 600px) {
   .detail {

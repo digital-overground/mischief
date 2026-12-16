@@ -878,9 +878,9 @@ describe("React webview", () => {
       defaultAgent: "Choose each time",
       defaultChecked: true,
       description:
-        "Automatically assigns colors from the active theme to Workspace windows that do not already define them.",
+        "Use a consistent color for each Project in the sidebar and in new VS Code Workspace windows. Existing window colors are preserved.",
       open: true,
-      title: "Assign Workspace window colors",
+      title: "Project colors",
       todoChecked: true,
     });
 

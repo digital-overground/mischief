@@ -72,6 +72,7 @@ export type HostToWebviewMessage =
   | { type: "toggleProjectsMenu" }
   | {
       type: "showSettings";
+      open?: false;
       assignWorkspaceColors: boolean;
       defaultAgent: string;
       todoExtensionEnabled?: boolean;

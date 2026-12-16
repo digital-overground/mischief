@@ -177,6 +177,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     private var permission = "checking"
     private var library: HostMessage?
     private var pendingSelection: String?
+    private var pendingSettings = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(backgroundSmoke ? .accessory : .regular)
@@ -189,6 +190,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             reload.target = self
             app.submenu?.addItem(reload)
         }
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showAppSettings), keyEquivalent: ",")
+        settings.target = self
+        app.submenu?.addItem(settings)
+        app.submenu?.addItem(.separator())
         app.submenu?.addItem(withTitle: "Quit Mischief", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(app)
         let edit = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
@@ -223,6 +228,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NSApp.terminate(nil) }
         }
         if arguments.contains("--smoke-close") {
+            let settings = NSApp.mainMenu?.items.first?.submenu?.item(withTitle: "Settings…")
+            precondition(settings?.action == #selector(showAppSettings) && settings?.keyEquivalent == "," && settings?.keyEquivalentModifierMask == .command, "Missing Settings Command-comma")
             let paste = NSApp.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Paste")
             precondition(paste?.action == #selector(NSText.paste(_:)) && paste?.keyEquivalent == "v" && paste?.keyEquivalentModifierMask == .command && paste?.target == nil, "Missing responder-chain Command-V")
             precondition(sourceLine("L87") == 87 && sourceLine("L564-L572") == 564 && sourceLine("L32-36") == 32)
@@ -258,6 +265,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         let threadId = String(url.path.dropFirst())
         guard UUID(uuidString: threadId) != nil else { return }
         revealThread(threadId)
+    }
+
+    @objc private func showAppSettings() {
+        pendingSettings = true
+        openWindow()
+        updateSettings()
+    }
+
+    private func updateSettings() {
+        guard pendingSettings, let webView, !webView.isLoading else { return }
+        webView.evaluateJavaScript("if (window.openMischiefSettings) window.openMischiefSettings(); else window.pendingMischiefSettings = true", completionHandler: nil)
+        pendingSettings = false
     }
 
     private func revealThread(_ threadId: String) {
@@ -456,6 +475,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         updatePage()
         updateLibrary()
         updateSelection()
+        updateSettings()
         if ProcessInfo.processInfo.arguments.contains("--smoke-thread"),
            let scriptPath = ProcessInfo.processInfo.environment["MISCHIEF_THREAD_SMOKE_SCRIPT"] {
             do {
@@ -516,7 +536,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             guard let project = body["project"] as? String,
                   library?.workspaces?.contains(where: { $0.projectRoot == project }) == true else { return }
             send(body)
-        case "agentStatus":
+        case "agentStatus", "appSettings", "setAppSetting":
             send(body)
         case "workspaceStatus":
             guard hostFeatures.contains("projects") else { unsupportedHostAction(body); return }

@@ -19,8 +19,13 @@ import {
   translateTranscriptUpdate,
 } from "../../shared/acp/transcript";
 import agentConfig from "../../shared/agents/config.json";
+import type { AgentStatus as ManagedAgentStatus } from "../../shared/agents/status";
+import type { AppSettings } from "../../shared/app-settings";
+import { isAppSettings } from "../../shared/app-settings";
 import { SvgIcon } from "../../shared/icons/icon";
 import { ConfigControl } from "../../shared/webview/config-control";
+import { SettingsPanel } from "../../shared/webview/settings";
+import type { SettingsAction } from "../../shared/webview/settings";
 import { Composer as SharedComposer } from "../../shared/webview/thread/composer";
 import type { ComposerCommand } from "../../shared/webview/thread/composer";
 import { Conversation } from "../../shared/webview/thread/conversation";
@@ -88,6 +93,7 @@ interface Workspace {
 }
 interface GitStatus {
   path: string;
+  projectHue?: number;
   projectRoot?: string;
   branch?: string;
   linked: boolean;
@@ -142,6 +148,8 @@ declare global {
     receiveDiagnostic: (message: unknown) => void;
     selectThread: (threadId: string) => void;
     pendingThreadId?: string;
+    openMischiefSettings?: () => void;
+    pendingMischiefSettings?: boolean;
     savedMischiefView?: Record<string, unknown>;
     libraryReady?: boolean;
     pendingLibrary?: Library;
@@ -219,10 +227,17 @@ interface AgentStatus {
   agentId: AgentId;
   version?: string;
 }
+const isProjectHue = (value: unknown): boolean =>
+  value === undefined ||
+  (typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value < 360);
 const isGitStatus = (value: unknown): value is GitStatus =>
   isRecord(value) &&
   typeof value.path === "string" &&
   (value.projectRoot === undefined || typeof value.projectRoot === "string") &&
+  isProjectHue(value.projectHue) &&
   (value.branch === undefined || typeof value.branch === "string") &&
   typeof value.linked === "boolean" &&
   typeof value.changes === "number" &&
@@ -498,9 +513,11 @@ const Composer = ({
 const HostRecovery = ({
   connecting,
   error,
+  onSettings,
 }: {
   connecting: boolean;
   error?: string | null;
+  onSettings: () => void;
 }): React.JSX.Element => {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -530,6 +547,9 @@ const HostRecovery = ({
         <code role="status">{error}</code>
       ) : null}
       <div className="host-recovery-actions">
+        <button className="action" onClick={onSettings} type="button">
+          Settings
+        </button>
         <button
           className="action"
           disabled={connecting}
@@ -559,6 +579,96 @@ const HostRecovery = ({
 const App = (): React.JSX.Element => {
   const [state, setState] = useState<State | null>(null);
   const hostReady = state?.host === "running";
+  const settings = useRef<HTMLDialogElement>(null);
+  const [appSettings, setAppSettings] = useState<AppSettings>({});
+  const [settingsAgents, setSettingsAgents] = useState<ManagedAgentStatus[]>(
+    []
+  );
+  const [settingsError, setSettingsError] = useState("");
+  const refreshSettingsAgents = async (): Promise<void> => {
+    const installed = await request<unknown>("agentStatus");
+    if (!isAgentStatuses(installed)) {
+      throw new TypeError("Host returned invalid Agent status");
+    }
+    setSettingsAgents(
+      installed.map(({ agentId: id, version }) => ({
+        id,
+        installedVersion: version,
+        managed: version !== undefined,
+        name: agentConfig[id].name,
+        state: version === undefined ? "missing" : "current",
+      }))
+    );
+  };
+  const handleSettingsError = (error: unknown): void => {
+    setSettingsError(error instanceof Error ? error.message : String(error));
+  };
+  const openSettings = (): void => {
+    if (settings.current?.open === true) {
+      settings.current.close();
+    }
+    settings.current?.showModal();
+    setSettingsError("");
+    if (hostReady) {
+      void refreshSettingsAgents().catch(handleSettingsError);
+    }
+  };
+  useEffect(() => {
+    window.openMischiefSettings = openSettings;
+    if (window.pendingMischiefSettings === true) {
+      delete window.pendingMischiefSettings;
+      openSettings();
+    }
+    return () => {
+      delete window.openMischiefSettings;
+    };
+  }, [hostReady]);
+  const changeSettings = async (action: SettingsAction): Promise<void> => {
+    setSettingsError("");
+    switch (action.type) {
+      case "checkAgent": {
+        await refreshSettingsAgents();
+        break;
+      }
+      case "installAgent": {
+        setSettingsAgents((current) =>
+          current.map((agent) =>
+            agent.id === action.id ? { ...agent, state: "installing" } : agent
+          )
+        );
+        try {
+          await request("agentInstall", { agentId: action.id });
+        } finally {
+          await refreshSettingsAgents();
+        }
+        break;
+      }
+      case "setDefaultAgent": {
+        await request("setAppSetting", {
+          key: "defaultAgent",
+          value: action.id === "" ? null : action.id,
+        });
+        break;
+      }
+      case "setTodoExtensionEnabled": {
+        await request("setAppSetting", {
+          key: "todoExtensionEnabled",
+          value: action.value,
+        });
+        break;
+      }
+      case "setAssignWorkspaceColors": {
+        await request("setAppSetting", {
+          key: "projectColors",
+          value: action.value,
+        });
+        break;
+      }
+      default: {
+        break;
+      }
+    }
+  };
   const [library, setLibrary] = useState<Library | null>(null);
   const [projectsSupported, setProjectsSupported] = useState(false);
   const [workspaceStatus, setWorkspaceStatus] = useState<
@@ -654,6 +764,12 @@ const App = (): React.JSX.Element => {
           Array.isArray(message.features) &&
             message.features.includes("projects")
         );
+      } else if (
+        isRecord(message) &&
+        message.type === "appSettings" &&
+        isAppSettings(message.settings)
+      ) {
+        setAppSettings(message.settings);
       } else if (isLibrary(message)) {
         window.libraryReady = true;
         setLibrary(message);
@@ -921,11 +1037,16 @@ const App = (): React.JSX.Element => {
             throw new Error("Host returned invalid Agent status");
           }
           if (!cancelled) {
-            setInstalledAgents(
-              value
-                .filter((entry) => typeof entry.version === "string")
-                .map((entry) => entry.agentId)
-            );
+            const available = value
+              .filter((entry) => typeof entry.version === "string")
+              .map((entry) => entry.agentId);
+            const preferred = appSettings.defaultAgent;
+            if (preferred && available.includes(preferred)) {
+              setNewThreadWorkspace(null);
+              createThread(newThreadWorkspace, preferred);
+            } else {
+              setInstalledAgents(available);
+            }
           }
         })
         .catch((error: unknown) => {
@@ -1065,6 +1186,8 @@ const App = (): React.JSX.Element => {
             ...item,
             current: activePaths.has(item.path),
             name: item.path.split("/").at(-1) ?? item.path,
+            projectHue:
+              appSettings.projectColors === false ? undefined : item.projectHue,
           },
         ]
   );
@@ -1789,14 +1912,52 @@ const App = (): React.JSX.Element => {
           </button>
         </dialog>
       ) : null}
-      <details className="diagnostics">
-        <summary>Diagnostics · Host {state?.host ?? "connecting"}</summary>
-        <p>
-          PID: {state?.pid ?? "—"} · View: {state?.view ?? "—"} · Badge:{" "}
-          {state?.badge ?? "—"} · Notification permission:{" "}
-          {state?.permission ?? "checking"}
-        </p>
-      </details>
+      <SettingsPanel
+        agents={settingsAgents}
+        assignWorkspaceColors={appSettings.projectColors ?? true}
+        defaultAgent={appSettings.defaultAgent ?? ""}
+        dialogRef={settings}
+        disabled={!hostReady}
+        onAction={(action) => {
+          void changeSettings(action).catch(handleSettingsError);
+        }}
+        todoEnabled={appSettings.todoExtensionEnabled}
+      >
+        {settingsError.length > 0 ? (
+          <p className="settings-diagnostics" role="alert">
+            {settingsError}
+          </p>
+        ) : null}
+        <section
+          aria-labelledby="settings-diagnostics-title"
+          className="settings-diagnostics"
+        >
+          <h3 id="settings-diagnostics-title">Diagnostics</h3>
+          <dl>
+            <dt>Host</dt>
+            <dd>{state?.host ?? "connecting"}</dd>
+            <dt>PID</dt>
+            <dd>{state?.pid ?? "—"}</dd>
+            <dt>View</dt>
+            <dd>{state?.view ?? "—"}</dd>
+            <dt>Badge</dt>
+            <dd>{state?.badge ?? "—"}</dd>
+            <dt>Notification permission</dt>
+            <dd>{state?.permission ?? "checking"}</dd>
+          </dl>
+        </section>
+      </SettingsPanel>
+      <div className="mac-status-bar">
+        <button
+          aria-label="Open App Settings"
+          className="icon app-settings-toggle"
+          onClick={openSettings}
+          title="App Settings"
+          type="button"
+        >
+          <SvgIcon kind="gear" />
+        </button>
+      </div>
       {diff ? (
         <div className="diff-overlay" role="presentation">
           <section
@@ -1834,6 +1995,7 @@ const App = (): React.JSX.Element => {
         <HostRecovery
           connecting={state?.host !== "stopped"}
           error={state?.hostError}
+          onSettings={openSettings}
         />
       )}
     </main>

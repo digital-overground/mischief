@@ -403,6 +403,30 @@ check(
   document.querySelector('footer input[type="file"]') === null,
   "Unapproved Image attachment control remains"
 );
+const settingsGear = document.querySelector(
+  '.mac-status-bar button[aria-label="Open App Settings"]'
+);
+if (!(settingsGear instanceof HTMLButtonElement)) {
+  throw new Error("App Settings gear missing");
+}
+check(
+  document.querySelector(".mac-status-bar .diagnostics") === null,
+  "Diagnostics remained in the status bar"
+);
+settingsGear.click();
+const appSettings = document.querySelector("#settings-dialog");
+if (!(appSettings instanceof HTMLDialogElement)) {
+  throw new Error("App Settings dialog missing");
+}
+const diagnostics = appSettings.querySelector(".settings-diagnostics");
+check(
+  appSettings.open &&
+    diagnostics !== null &&
+    appSettings.lastElementChild === diagnostics &&
+    diagnostics.textContent.includes("Notification permission"),
+  "Settings did not show diagnostics as its last section"
+);
+appSettings.close();
 const composer = document.querySelector("#composer");
 const send = document.querySelector("#send");
 if (

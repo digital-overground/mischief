@@ -21,6 +21,7 @@ import { createHighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import * as vscode from "vscode";
 
+import type { AppSettings } from "../../shared/app-settings";
 import { historyTime } from "../../shared/webview/thread/history-time";
 import { requestAgentInstall } from "./agents/install";
 import type { AgentService, AgentStatus } from "./agents/service";
@@ -364,6 +365,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
   private databaseWorkspaces: string;
   private profileRefresh = Promise.resolve();
   private hostConnection?: HostConnectionStatus;
+  private appSettings?: AppSettings;
   private revealLatest?: { sequence: number; threadId: string };
   private setupPrompt?: string;
   private setupStep?: SetupStep;
@@ -374,6 +376,12 @@ export class MischiefView implements vscode.WebviewViewProvider {
   private readonly storage: Pick<vscode.Memento, "get" | "update">;
   private readonly threads: Threads;
   private readonly agentManager?: AgentService;
+  private readonly settingsHost?: {
+    request: (
+      action: string,
+      fields: Record<string, unknown>
+    ) => Promise<unknown>;
+  };
 
   constructor(
     projects: Projects,
@@ -382,7 +390,13 @@ export class MischiefView implements vscode.WebviewViewProvider {
     storage: Pick<vscode.Memento, "get" | "update">,
     database: ProfileDatabase,
     setup?: ThreadSetup,
-    agentManager?: AgentService
+    agentManager?: AgentService,
+    settingsHost?: {
+      request: (
+        action: string,
+        fields: Record<string, unknown>
+      ) => Promise<unknown>;
+    }
   ) {
     this.projects = projects;
     this.threads = threads;
@@ -395,6 +409,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
     });
     this.setup = setup;
     this.agentManager = agentManager;
+    this.settingsHost = settingsHost;
     threads.onChange((change) => {
       if (change?.type === "transcript") {
         this.renderTranscript(change);
@@ -798,7 +813,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
         `Mischief created the Workspace but could not copy ignored items: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-    if (workspaceColorsEnabled()) {
+    if (this.projectColorsEnabled()) {
       try {
         await assignWorkspaceColors(workspace, projectRoot);
       } catch (error) {
@@ -938,16 +953,33 @@ export class MischiefView implements vscode.WebviewViewProvider {
     } satisfies HostToWebviewMessage);
   }
 
-  showSettings(): void {
+  forwardAppSettings(settings: AppSettings): void {
+    this.appSettings = settings;
+    this.showSettings(false);
+  }
+
+  private projectColorsEnabled(): boolean {
+    return this.appSettings?.projectColors ?? workspaceColorsEnabled();
+  }
+
+  showSettings(open = true): void {
     const postMessage = this.view?.webview.postMessage.bind(this.view.webview);
-    const defaultAgent = vscode.workspace
-      .getConfiguration("mischief")
-      .get<unknown>("defaultAgent");
+    const sharedAgent = this.appSettings?.defaultAgent;
+    const defaultAgent =
+      sharedAgent === undefined
+        ? vscode.workspace
+            .getConfiguration("mischief")
+            .get<unknown>("defaultAgent")
+        : sharedAgent;
     void postMessage?.({
       agents: this.agentManager?.snapshot() ?? [],
-      assignWorkspaceColors: workspaceColorsEnabled(),
+      assignWorkspaceColors: this.projectColorsEnabled(),
       defaultAgent: isAgentId(defaultAgent) ? defaultAgent : "",
-      todoExtensionEnabled: todoExtensionEnabled(),
+      ...(open ? {} : { open: false as const }),
+      todoExtensionEnabled:
+        this.appSettings === undefined
+          ? todoExtensionEnabled()
+          : this.appSettings.todoExtensionEnabled,
       type: "showSettings",
     } satisfies HostToWebviewMessage);
   }
@@ -1016,7 +1048,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
   ): Promise<void> {
     this.projectsSnapshot = await snapshot;
     const { current } = this.projectsSnapshot.navigation;
-    if (current && workspaceColorsEnabled()) {
+    if (current && this.projectColorsEnabled()) {
       try {
         await ensureWorkspaceColors(
           current.workspace.path,
@@ -1117,6 +1149,13 @@ export class MischiefView implements vscode.WebviewViewProvider {
       data.type === "setAssignWorkspaceColors" &&
       typeof data.value === "boolean"
     ) {
+      if (this.settingsHost) {
+        await this.settingsHost.request("setAppSetting", {
+          key: "projectColors",
+          value: data.value,
+        });
+        return true;
+      }
       await vscode.workspace
         .getConfiguration("mischief")
         .update(
@@ -1130,6 +1169,13 @@ export class MischiefView implements vscode.WebviewViewProvider {
       data.type === "setTodoExtensionEnabled" &&
       typeof data.value === "boolean"
     ) {
+      if (this.settingsHost) {
+        await this.settingsHost.request("setAppSetting", {
+          key: "todoExtensionEnabled",
+          value: data.value,
+        });
+        return true;
+      }
       setTodoExtensionEnabled(data.value);
       this.showSettings();
       return true;
@@ -1271,6 +1317,13 @@ export class MischiefView implements vscode.WebviewViewProvider {
         (data.id !== "" && !isAgentId(data.id))
       ) {
         return false;
+      }
+      if (this.settingsHost) {
+        await this.settingsHost.request("setAppSetting", {
+          key: "defaultAgent",
+          value: data.id === "" ? null : data.id,
+        });
+        return true;
       }
       await vscode.workspace
         .getConfiguration("mischief")

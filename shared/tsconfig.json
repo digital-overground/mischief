@@ -3,5 +3,13 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["acp/*.ts", "threads/*.ts", "webview/**/*.ts", "webview/**/*.tsx"]
+  "include": [
+    "app-settings.ts",
+    "acp/*.ts",
+    "agents/*.ts",
+    "projects/*.ts",
+    "threads/*.ts",
+    "webview/**/*.ts",
+    "webview/**/*.tsx"
+  ]
 }

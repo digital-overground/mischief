@@ -3,6 +3,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { projectHue } from "../../shared/projects/project-color.js";
 import {
   copyIgnoredWorkspaceFiles,
   createGitWorkspace,
@@ -69,6 +70,7 @@ export const workspaceStatuses = async (profile?: string) => {
     (project) =>
       project?.workspaces.map((workspace) => ({
         ...workspace,
+        projectHue: projectHue(project.root),
         projectRoot: project.root,
       })) ?? []
   );

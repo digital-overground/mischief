@@ -36,6 +36,12 @@ From the repo root, run `pnpm --dir macos build:client` and launch the signed ap
 
 After a React or CSS change, run `pnpm --dir macos build:client` again and press **⌘R** in the same app. Reload resets unsent drafts and other in-page state. It reconnects to the same Host, so active turns continue. Swift or Host changes are outside this loop.
 
+## App Settings
+
+Open **Mischief → Settings…**, press **⌘,**, or click the bottom-left gear. The Mac app and VS Code share the Default Agent, managed Agent controls, Pi Todo toggle, and Project colors setting. Project colors tint the Mac sidebar’s Project icons and are used when assigning colors to new VS Code Workspace windows; existing window colors are not overwritten. Diagnostics remain at the bottom of Mac Settings and are available during Host recovery.
+
+The Host stores Default Agent and Project colors in its private profile. VS Code imports explicit legacy global values only when there is no shared value yet. Pi Todo still controls the shared Pi installation, including terminal Pi.
+
 ## Host notifications
 
 Copy the signed `Mischief Notifier.app` from the built `Mischief.app/Contents/Resources` to `~/Applications` using Finder. The Host uses that stable location even when the Mischief UI is quit. Allow notifications for **Mischief Notifier** when macOS asks; no App Management access is needed.

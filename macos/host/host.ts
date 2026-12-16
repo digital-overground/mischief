@@ -20,6 +20,7 @@ import {
 import { HostAcpManager } from "./acp-manager.js";
 import { userShellEnvironment } from "./acp.js";
 import { HostAgentInstaller } from "./agent-installer.js";
+import { HostAppSettings } from "./app-settings.js";
 import { workspaceContextItems } from "./context.js";
 import {
   activateWorkspace,
@@ -245,6 +246,7 @@ const command = (
   acp?: HostAcpManager,
   threads?: HostThreads,
   installer?: HostAgentInstaller,
+  appSettings?: HostAppSettings,
   reply: (message: unknown) => void = send
 ): void => {
   if (
@@ -300,6 +302,30 @@ const command = (
     return choice;
   };
   switch (message.action) {
+    case "appSettings": {
+      respond(() => {
+        if (!appSettings) {
+          throw new Error("Mischief Settings are unavailable");
+        }
+        return appSettings.snapshot();
+      });
+      break;
+    }
+    case "setAppSetting": {
+      respond(() => {
+        if (!appSettings) {
+          throw new Error("Mischief Settings are unavailable");
+        }
+        const settings = appSettings.set(
+          "key" in message ? message.key : undefined,
+          "value" in message ? message.value : undefined,
+          "onlyIfUnset" in message && message.onlyIfUnset === true
+        );
+        send({ settings, type: "appSettings" });
+        return settings;
+      });
+      break;
+    }
     case "workspaceContext": {
       respond(async () => {
         if (typeof candidate !== "string" || candidate.length > 4096) {
@@ -788,6 +814,7 @@ const startDaemon = async (): Promise<void> => {
     process.env.MISCHIEF_HOST_PROFILE ?? path.join(parent, "profile");
   const releaseProfile = await acquireProfileOwnership(profilePath);
   const installer = new HostAgentInstaller(profilePath);
+  const appSettings = new HostAppSettings(profilePath);
   let threads: HostThreads | undefined;
   const acp = new HostAcpManager(profilePath, (event) => {
     if (threads) {
@@ -845,7 +872,7 @@ const startDaemon = async (): Promise<void> => {
         }
         clientPending = clientPending.slice(end + 1);
         if (accepted) {
-          command(message, acp, threads, installer, (response) => {
+          command(message, acp, threads, installer, appSettings, (response) => {
             writeClient(client, `${JSON.stringify(response)}\n`);
           });
         } else {
@@ -871,6 +898,10 @@ const startDaemon = async (): Promise<void> => {
           writeClient(
             client,
             `${JSON.stringify({ badge, pid: process.pid, type: "state", view })}\n`
+          );
+          writeClient(
+            client,
+            `${JSON.stringify({ settings: appSettings.snapshot(), type: "appSettings" })}\n`
           );
           if (previous) {
             writeClient(
