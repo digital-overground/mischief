@@ -398,6 +398,12 @@ body {
   color: var(--hl-fg-dim);
   font-size: 11px;
 }
+.status-attention {
+  flex: none;
+  color: var(--hl-warning);
+  font-family: var(--mischief-mono-font);
+  text-transform: uppercase;
+}
 .app-settings-toggle {
   display: grid;
   width: 26px;

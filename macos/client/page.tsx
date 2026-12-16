@@ -2070,6 +2070,9 @@ const App = (): React.JSX.Element => {
         >
           <SvgIcon kind="gear" />
         </button>
+        <span className="status-attention" role="status">
+          {state?.badge ?? library?.attention ?? 0} need attention
+        </span>
       </div>
       {diff ? (
         <div className="diff-overlay" role="presentation">

@@ -394,14 +394,21 @@ check(
       Number(divider.getAttribute("aria-valuenow")),
   "Sidebar width is not saved for reload"
 );
-check(
-  split.getBoundingClientRect().top >=
-    toolbarAdd.getBoundingClientRect().bottom,
-  "Workspace toolbar overlaps the split view"
+const workspaceTitle = document.querySelector("#workspace-title");
+const attentionStatus = document.querySelector(
+  ".mac-status-bar .status-attention"
 );
 check(
-  document.querySelector('footer input[type="file"]') === null,
-  "Unapproved Image attachment control remains"
+  workspaceTitle !== null &&
+    workspaceTitle.getBoundingClientRect().right <=
+      toolbarRefresh.getBoundingClientRect().left &&
+    toolbarRefresh.getBoundingClientRect().right <=
+      toolbarAdd.getBoundingClientRect().left &&
+    attentionStatus !== null &&
+    attentionStatus.getBoundingClientRect().top >=
+      split.getBoundingClientRect().bottom &&
+    attentionStatus.textContent.includes("need attention"),
+  "Workspace actions or the bottom attention count are misplaced"
 );
 const settingsGear = document.querySelector(
   '.mac-status-bar button[aria-label="Open App Settings"]'
@@ -427,6 +434,10 @@ check(
   "Settings did not show diagnostics as its last section"
 );
 appSettings.close();
+check(
+  document.querySelector('footer input[type="file"]') === null,
+  "Unapproved Image attachment control remains"
+);
 const composer = document.querySelector("#composer");
 const send = document.querySelector("#send");
 if (

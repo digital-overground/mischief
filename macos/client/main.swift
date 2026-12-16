@@ -153,9 +153,7 @@ private struct HostMessage: Decodable {
     let features: [String]?
 }
 
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
-    private let toolbarItems: [NSToolbarItem.Identifier] = [.flexibleSpace, .init("Attention")]
-    private let attentionLabel = NSTextField(labelWithString: "")
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
     private let backgroundSmoke = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--smoke-") }
     private let devClientAssets = ProcessInfo.processInfo.environment["MISCHIEF_CLIENT_ASSETS"].flatMap { path in
         path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath() : nil
@@ -235,7 +233,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             precondition(sourceLine("L87") == 87 && sourceLine("L564-L572") == 564 && sourceLine("L32-36") == 32)
             precondition(sourceLine("L0") == nil && sourceLine("L87x") == nil)
             guard let window, let webView else { fatalError("Diagnostic window did not open") }
-            precondition(window.toolbar?.items.map(\.itemIdentifier) == toolbarItems, "Native toolbar items are missing")
             precondition(webView.convert(webView.bounds, to: nil).maxY <= window.contentLayoutRect.maxY, "Web content overlaps the native title bar")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 guard let window = self.window else { fatalError("Diagnostic window did not open") }
@@ -324,8 +321,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "Mischief"
             window.titlebarAppearsTransparent = true
-            window.toolbarStyle = .unifiedCompact
-            window.toolbar = makeToolbar()
             window.appearance = NSAppearance(named: .darkAqua)
             window.minSize = NSSize(width: 900, height: 600)
             window.isReleasedWhenClosed = false
@@ -361,26 +356,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         }), let hex = declaration.split(separator: "#").last?.prefix(6),
               let value = UInt32(hex, radix: 16) else { return fallback }
         return NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255, green: CGFloat((value >> 8) & 255) / 255, blue: CGFloat(value & 255) / 255, alpha: 1)
-    }
-
-    private func makeToolbar() -> NSToolbar {
-        attentionLabel.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
-        attentionLabel.textColor = themeColor("warning", fallback: .systemOrange)
-        attentionLabel.stringValue = "\(badge) NEED ATTENTION"
-        let toolbar = NSToolbar(identifier: "MischiefToolbar")
-        toolbar.delegate = self
-        return toolbar
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard identifier.rawValue == "Attention" else { return nil }
-        let item = NSToolbarItem(itemIdentifier: identifier)
-        item.label = "Attention"
-        item.view = attentionLabel
-        return item
     }
 
     private func restartHost() {
@@ -798,7 +773,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     }
 
     private func updatePage() {
-        attentionLabel.stringValue = "\(badge) NEED ATTENTION"
         guard let webView else { return }
         let status = hostConnecting ? "connecting" : (pid == nil ? "stopped" : "running")
         let state: [String: Any] = ["type": "state", "host": status, "hostError": hostError as Any? ?? NSNull(), "pid": pid as Any? ?? NSNull(), "badge": badge, "view": view, "permission": permission]
