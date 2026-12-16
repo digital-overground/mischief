@@ -18,6 +18,8 @@ import {
   reduceTranscriptUpdate,
   translateTranscriptUpdate,
 } from "../../shared/acp/transcript";
+import { ThreadTranscript } from "../../shared/acp/transcript-restore";
+import type { TranscriptEvent } from "../../shared/acp/transcript-restore";
 import agentConfig from "../../shared/agents/config.json";
 import type { AgentStatus as ManagedAgentStatus } from "../../shared/agents/status";
 import type { AppSettings } from "../../shared/app-settings";
@@ -129,10 +131,6 @@ interface PendingRequest {
   reject: (error: Error) => void;
   resolve: (value: unknown) => void;
 }
-interface TranscriptPage {
-  cursor: number | null;
-  events: unknown[];
-}
 interface DiffPreview {
   newText: string;
   oldText?: string;
@@ -170,19 +168,6 @@ const clientView = (): Record<string, unknown> => {
   return typeof view === "string"
     ? { threadId: view }
     : (window.savedMischiefView ?? {});
-};
-const transcriptPage = (value: unknown): TranscriptPage => {
-  if (
-    !isRecord(value) ||
-    !Array.isArray(value.events) ||
-    (value.cursor !== null &&
-      (typeof value.cursor !== "number" ||
-        !Number.isSafeInteger(value.cursor) ||
-        value.cursor < 0))
-  ) {
-    throw new Error("Mischief Host returned an invalid transcript page");
-  }
-  return { cursor: value.cursor, events: value.events };
 };
 const send = (action: string, values: Record<string, unknown> = {}): void => {
   window.webkit.messageHandlers.diagnostic.postMessage({
@@ -327,12 +312,9 @@ const isHostThreads = (value: unknown): value is HostThreadsMessage =>
 
 const appendTranscript = (
   items: RenderedTranscriptItem[],
-  event: unknown,
+  event: TranscriptEvent,
   copy = true
 ): RenderedTranscriptItem[] => {
-  if (!isRecord(event) || !isRecord(event.update)) {
-    return items;
-  }
   // The Host forwards values already parsed by the ACP SDK.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the private protocol carries the SDK value unchanged.
   const update = translateTranscriptUpdate(event.update as SessionUpdate);
@@ -350,7 +332,9 @@ const appendTranscript = (
   }
   return next;
 };
-const transcriptItems = (events: unknown[]): RenderedTranscriptItem[] => {
+const transcriptItems = (
+  events: TranscriptEvent[]
+): RenderedTranscriptItem[] => {
   let items: RenderedTranscriptItem[] = [];
   for (const event of events) {
     items = appendTranscript(items, event, false);
@@ -749,10 +733,8 @@ const App = (): React.JSX.Element => {
   const scroll = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const prepend = useRef<{ height: number; top: number } | null>(null);
-  const loadingThread = useRef<string | null>(null);
-  const loadedEvents = useRef<unknown[]>([]);
-  const olderCursor = useRef<number | null>(null);
-  const loadingOlder = useRef(false);
+  const transcriptRestore = useRef<ThreadTranscript | null>(null);
+  const loadedEvents = useRef<TranscriptEvent[]>([]);
   useLayoutEffect(() => {
     const container = scroll.current;
     if (!container) {
@@ -770,6 +752,9 @@ const App = (): React.JSX.Element => {
     Record<string, ThreadInteraction>
   >({});
   const [drafts, setDrafts] = useState<Record<string, string[]>>({});
+  const [queues, setQueues] = useState<
+    Record<string, { id: string; text: string }[]>
+  >({});
   const [notice, setNotice] = useState("");
   const [diff, setDiff] = useState<DiffPreview | null>(null);
   const selectedRef = useRef<string | null>(null);
@@ -828,11 +813,13 @@ const App = (): React.JSX.Element => {
       } else if (
         isRecord(message) &&
         message.type === "acpUpdate" &&
-        message.threadId === selectedRef.current &&
-        loadingThread.current !== message.threadId
+        message.threadId === selectedRef.current
       ) {
-        loadedEvents.current.push(message);
-        setTranscript((current) => appendTranscript(current, message));
+        const event = transcriptRestore.current?.live(message);
+        if (event) {
+          loadedEvents.current.push(event);
+          setTranscript((current) => appendTranscript(current, event));
+        }
       } else if (
         isRecord(message) &&
         (message.type === "acpPermission" ||
@@ -888,11 +875,31 @@ const App = (): React.JSX.Element => {
           const { [threadId]: _removed, ...next } = current;
           return next;
         });
+      } else if (isRecord(message) && message.type === "threadQueuesReset") {
+        setQueues({});
+      } else if (
+        isRecord(message) &&
+        message.type === "threadQueue" &&
+        typeof message.threadId === "string" &&
+        Array.isArray(message.prompts)
+      ) {
+        const { threadId } = message;
+        const prompts: unknown[] = message.prompts;
+        const queued = prompts.flatMap((prompt) =>
+          isRecord(prompt) &&
+          typeof prompt.id === "string" &&
+          typeof prompt.text === "string" &&
+          typeof prompt.position === "number" &&
+          prompt.position > 1
+            ? [{ id: prompt.id, text: prompt.text }]
+            : []
+        );
+        setQueues((current) => ({ ...current, [threadId]: queued }));
       } else if (
         isRecord(message) &&
         message.type === "threadQueueCleared" &&
         typeof message.threadId === "string" &&
-        message.threadId === selectedRef.current &&
+        (message.client === undefined || message.client === "macos") &&
         Array.isArray(message.drafts) &&
         message.drafts.every((draft) => typeof draft === "string")
       ) {
@@ -902,7 +909,7 @@ const App = (): React.JSX.Element => {
         );
         setDrafts((current) => ({
           ...current,
-          [threadId]: returned,
+          [threadId]: [...(current[threadId] ?? []), ...returned],
         }));
         setNotice(
           `Stopped. ${returned.length} queued prompt(s) were returned.`
@@ -972,74 +979,74 @@ const App = (): React.JSX.Element => {
   useEffect(() => {
     setContextItems([]);
   }, [selectedWorkspace?.path]);
-  useEffect(() => {
-    let cancelled = false;
+  useLayoutEffect(() => {
     setTranscript([]);
     loadedEvents.current = [];
-    olderCursor.current = null;
-    loadingOlder.current = false;
     setVisibleCount(100);
     stickToBottom.current = true;
     prepend.current = null;
     setNotice("");
     const threadId =
-      hostReady && selectedThread?.owner === "host" ? selectedThread.id : null;
-    loadingThread.current = threadId;
-    if (threadId !== null) {
-      void request<Thread>("threadLoad", { threadId })
-        .then(async () => {
-          const page = transcriptPage(
-            await request<unknown>("threadTranscript", { threadId })
-          );
-          if (cancelled) {
-            return;
+      hostReady && selectedThread?.owner === "host"
+        ? selectedThread.id
+        : undefined;
+    if (threadId !== undefined) {
+      const restore = new ThreadTranscript(threadId);
+      transcriptRestore.current = restore;
+      void restore
+        .restore(
+          async (signal) => {
+            await request<Thread>("threadLoad", { threadId });
+            signal.throwIfAborted();
+            return await request<unknown>("threadTranscript", { threadId });
+          },
+          (events) => {
+            loadedEvents.current = events;
+            setTranscript(transcriptItems(events));
           }
-          loadingThread.current = null;
-          loadedEvents.current = page.events;
-          olderCursor.current = page.cursor;
-          setTranscript(transcriptItems(page.events));
-        })
+        )
         .catch((error: unknown) => {
-          if (cancelled) {
-            return;
+          if (transcriptRestore.current === restore) {
+            setNotice(error instanceof Error ? error.message : String(error));
           }
-          loadingThread.current = null;
-          setNotice(error instanceof Error ? error.message : String(error));
         });
     }
     return () => {
-      cancelled = true;
+      transcriptRestore.current?.dispose();
+      transcriptRestore.current = null;
     };
   }, [hostReady, selectedThread?.id, selectedThread?.owner]);
 
   const loadOlder = async (): Promise<void> => {
     const threadId = selectedRef.current;
-    const cursor = olderCursor.current;
-    if (threadId === null || cursor === null || loadingOlder.current) {
+    const restore = transcriptRestore.current;
+    if (threadId === null || !restore) {
       return;
     }
-    loadingOlder.current = true;
     try {
-      const page = transcriptPage(
-        await request<unknown>("threadTranscript", { cursor, threadId })
+      await restore.older(
+        async (_signal, cursor) =>
+          await request<unknown>("threadTranscript", { cursor, threadId }),
+        (events) => {
+          loadedEvents.current = [...events, ...loadedEvents.current];
+          setTranscript(transcriptItems(loadedEvents.current));
+          setVisibleCount((count) => count + 100);
+        }
       );
-      if (selectedRef.current !== threadId) {
-        return;
-      }
-      olderCursor.current = page.cursor;
-      loadedEvents.current = [...page.events, ...loadedEvents.current];
-      setTranscript(transcriptItems(loadedEvents.current));
-      setVisibleCount((count) => count + 100);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
-    } finally {
-      loadingOlder.current = false;
+      if (transcriptRestore.current === restore) {
+        setNotice(error instanceof Error ? error.message : String(error));
+      }
     }
   };
 
   const createThread = (workspace: string, agentId: AgentId): void => {
     setNotice("");
-    void request<Thread>("threadCreate", { agentId, cwd: workspace })
+    void request<Thread>("threadCreate", {
+      agentId,
+      cwd: workspace,
+      deferSession: true,
+    })
       .then((thread) => {
         if (pendingIssuePrompt?.workspace === workspace) {
           setDrafts((current) => ({
@@ -1508,7 +1515,7 @@ const App = (): React.JSX.Element => {
                   />
                   <Conversation
                     className="mac-transcript"
-                    hasOlder={olderCursor.current !== null}
+                    hasOlder={transcriptRestore.current?.hasOlder === true}
                     onAction={transcriptAction}
                     onCopied={() => {
                       setCopyNotice((count) => count + 1);
@@ -1533,7 +1540,7 @@ const App = (): React.JSX.Element => {
                       if (
                         container.scrollTop < 100 &&
                         prepend.current === null &&
-                        (olderCursor.current !== null ||
+                        (transcriptRestore.current?.hasOlder === true ||
                           visibleCount < transcript.length)
                       ) {
                         prepend.current = {
@@ -1541,7 +1548,7 @@ const App = (): React.JSX.Element => {
                           top: container.scrollTop,
                         };
                         stickToBottom.current = false;
-                        if (olderCursor.current !== null) {
+                        if (transcriptRestore.current?.hasOlder === true) {
                           void loadOlder();
                         } else {
                           setVisibleCount((count) => count + 100);
@@ -1623,6 +1630,13 @@ const App = (): React.JSX.Element => {
                         }}
                       />
                     </div>
+                  ) : null}
+                  {(queues[selectedThread.id]?.length ?? 0) > 0 ? (
+                    <ol aria-label="Queued prompts">
+                      {queues[selectedThread.id].map(({ id, text }) => (
+                        <li key={id}>{text}</li>
+                      ))}
+                    </ol>
                   ) : null}
                   <Composer
                     agentId={selectedThread.agentId}

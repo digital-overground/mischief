@@ -205,13 +205,27 @@ export interface AgentConnection {
     messageId: string,
     options: AgentTreeNavigationOptions
   ) => Promise<AgentTreeNavigationResult>;
-  prompt: (
+  prompt?: (
     sessionId: string,
     text: string,
     images: PromptImage[]
   ) => Promise<AgentPromptResult>;
   remove?: () => Promise<void>;
   rename?: (name: string) => Promise<void>;
+  reserve?: (cwd: string) => Promise<void>;
+  retry?: () => Promise<void>;
+  resetTranscript?: () => void;
+  submit?: (
+    cwd: string,
+    text: string,
+    images: PromptImage[],
+    start: boolean
+  ) => Promise<void>;
+  stop?: () => Promise<void>;
+  steer?: (
+    operation: "clear" | "remove" | "send",
+    promptId?: string
+  ) => Promise<void>;
   setConfig: (
     sessionId: string,
     configId: string,

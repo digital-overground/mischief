@@ -1338,11 +1338,11 @@ export class MischiefView implements vscode.WebviewViewProvider {
       return true;
     }
     if (data.type === "clearSteering") {
-      this.threads.clearSteering();
+      await this.threads.clearSteering();
       return true;
     }
     if (data.type === "removeSteering" && typeof data.id === "string") {
-      this.threads.removeSteering(data.id);
+      await this.threads.removeSteering(data.id);
       return true;
     }
     if (data.type === "sendSteering" && typeof data.id === "string") {

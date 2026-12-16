@@ -106,6 +106,8 @@ interface Runtime {
   activePrompt?: Runtime["pending"][number];
   closing?: boolean;
   retryImages?: PromptImage[];
+  restoreTranscript?: boolean;
+  reloadRequest?: symbol;
   sessionOperation?: ThreadSessionOperation;
   setup?: Promise<string>;
   registration?: PromiseLike<void>;
@@ -158,6 +160,10 @@ export class Threads {
   private selectionSync = Promise.resolve();
   private lastFocusRequest?: string;
   private readonly runtimes = new Map<string, Runtime>();
+  private readonly hostSteering = new Map<
+    string,
+    { id: string; text: string }[]
+  >();
   private readonly listeners = new Set<(change?: ThreadsChange) => void>();
   private readonly stopDatabaseListener: () => void;
   private readonly stopHostListener: () => void;
@@ -186,7 +192,11 @@ export class Threads {
       this.emit();
     });
     this.stopHostListener = host.onEvent((event) => {
-      if (event.type !== "threads" || !Array.isArray(event.threads)) {
+      if (event.type !== "threads") {
+        this.handleHostTurnEvent(event);
+        return;
+      }
+      if (!Array.isArray(event.threads)) {
         return;
       }
       const entries: unknown[] = event.threads;
@@ -237,6 +247,95 @@ export class Threads {
       this.queueSelectionSync(true);
       this.emit();
     });
+  }
+
+  private handleHostTurnEvent(event: HostEvent): void {
+    if (event.type === "threadTranscriptsReset") {
+      this.resetHostTranscripts();
+      return;
+    }
+    if (event.type === "threadQueuesReset") {
+      this.hostSteering.clear();
+      this.emit();
+      return;
+    }
+    if (typeof event.threadId !== "string") {
+      return;
+    }
+    const { threadId } = event;
+    if (event.type === "threadQueue" && Array.isArray(event.prompts)) {
+      const prompts: unknown[] = event.prompts;
+      this.hostSteering.set(
+        threadId,
+        prompts.flatMap((prompt) =>
+          typeof prompt === "object" &&
+          prompt !== null &&
+          "id" in prompt &&
+          typeof prompt.id === "string" &&
+          "text" in prompt &&
+          typeof prompt.text === "string" &&
+          "position" in prompt &&
+          typeof prompt.position === "number" &&
+          prompt.position > 1
+            ? [{ id: prompt.id, text: prompt.text }]
+            : []
+        )
+      );
+    } else if (
+      event.type === "threadQueueCleared" &&
+      event.client === "vscode" &&
+      Array.isArray(event.drafts)
+    ) {
+      const record = this.findRecord(threadId);
+      if (record?.workspace !== this.workspace || !record) {
+        return;
+      }
+      const drafts: unknown[] = event.drafts;
+      this.runtime(record).drafts.push(
+        ...drafts.filter(
+          (draft): draft is string =>
+            typeof draft === "string" && draft.length > 0
+        )
+      );
+    } else if (
+      event.type === "threadPromptComplete" ||
+      event.type === "threadPromptError"
+    ) {
+      const runtime = this.runtimes.get(threadId);
+      const record = this.findRecord(threadId);
+      if (!runtime?.connection.submit || !record) {
+        return;
+      }
+      stopStreaming(runtime);
+      if (
+        event.type === "threadPromptComplete" &&
+        event.stopReason === "completed"
+      ) {
+        archiveCompletedPlan(runtime.items);
+        record.unread = this.viewedId !== threadId;
+      }
+    } else if (event.type === "threadRemoved") {
+      this.hostSteering.delete(threadId);
+    } else {
+      return;
+    }
+    this.emit();
+  }
+
+  private resetHostTranscripts(): void {
+    for (const runtime of this.runtimes.values()) {
+      if (runtime.connection.resetTranscript) {
+        runtime.connection.resetTranscript();
+        runtime.reloadRequest = undefined;
+        runtime.restoreTranscript = true;
+      }
+    }
+    const selected = isNonEmpty(this.selectedId)
+      ? this.findRecord(this.selectedId)
+      : undefined;
+    if (selected) {
+      void this.load(selected);
+    }
   }
 
   async openWorkspace(workspace: string): Promise<ThreadsSnapshot> {
@@ -418,9 +517,18 @@ export class Threads {
     this.viewedId = record.id;
     record.unread = false;
     this.draft = false;
-    await this.register(record);
+    const selected = this.register(record);
+    const runtime = this.runtime(record);
     this.emit();
-    await this.createSession(record, this.runtime(record));
+    if (runtime.connection.reserve) {
+      await Promise.all([
+        runtime.connection.reserve(record.workspace),
+        selected,
+      ]);
+    } else {
+      await selected;
+      await this.createSession(record, runtime);
+    }
   }
 
   async select(id: string): Promise<string | undefined> {
@@ -503,8 +611,12 @@ export class Threads {
     this.emit();
   }
 
-  clearSteering(): void {
+  async clearSteering(): Promise<void> {
     const runtime = this.selectedRuntime();
+    if (runtime?.connection.steer) {
+      await runtime.connection.steer("clear");
+      return;
+    }
     if (!runtime || runtime.pending.length < 2) {
       return;
     }
@@ -513,8 +625,12 @@ export class Threads {
     this.emit();
   }
 
-  removeSteering(id: string): void {
+  async removeSteering(id: string): Promise<void> {
     const runtime = this.selectedRuntime();
+    if (runtime?.connection.steer) {
+      await runtime.connection.steer("remove", id);
+      return;
+    }
     const index = runtime?.pending.findIndex((item) => item.id === id) ?? -1;
     if (!runtime || index < 1) {
       return;
@@ -530,6 +646,10 @@ export class Threads {
       ? this.findRecord(this.selectedId)
       : undefined;
     const runtime = record ? this.runtimes.get(record.id) : undefined;
+    if (runtime?.connection.steer) {
+      await runtime.connection.steer("send", id);
+      return;
+    }
     const index = runtime?.pending.findIndex((item) => item.id === id) ?? -1;
     if (!isNonEmpty(record?.sessionId) || !runtime || index < 1) {
       return;
@@ -562,7 +682,6 @@ export class Threads {
         id: randomUUID(),
         name: "New Thread",
         owner: "host",
-        retryText: message,
         status: "idle",
         updatedAt: now,
         workspace: this.workspace,
@@ -579,6 +698,19 @@ export class Threads {
     const runtime = this.runtime(record);
     if (runtime.sessionOperation) {
       throw new Error("Wait for the Thread operation to finish before sending");
+    }
+    if (runtime.connection.submit) {
+      this.emit();
+      await Promise.all([
+        runtime.connection.submit(
+          record.workspace,
+          message,
+          images,
+          registration !== undefined
+        ),
+        registration,
+      ]);
+      return;
     }
     if (registration) {
       runtime.registration = registration;
@@ -622,7 +754,7 @@ export class Threads {
       if (!isNonEmpty(record.sessionId)) {
         await this.createSession(record, runtime);
       }
-      if (!isNonEmpty(record.sessionId)) {
+      if (!isNonEmpty(record.sessionId) || !runtime.connection.prompt) {
         throw new Error(record.error ?? "Agent unavailable");
       }
       runtime.activePrompt = pending;
@@ -701,6 +833,10 @@ export class Threads {
     }
     await runtime.connection.authenticate(record.authentication.methodId);
     record.authentication = undefined;
+    if (runtime.connection.retry) {
+      await runtime.connection.retry();
+      return;
+    }
     if (record.retryText !== undefined) {
       if (!isNonEmpty(record.sessionId)) {
         runtime.items = [];
@@ -753,13 +889,17 @@ export class Threads {
     if (!record) {
       return;
     }
+    const runtime = this.runtime(record);
+    if (runtime.connection.retry) {
+      await runtime.connection.retry();
+      return;
+    }
+    const images = runtime.retryImages ?? [];
+    if (record.retryHasImages === true && images.length === 0) {
+      throw new Error("Retry the image prompt with its attachments");
+    }
     if (record.retryText !== undefined) {
-      const runtime = this.runtimes.get(record.id);
-      const images = runtime?.retryImages ?? [];
-      if (record.retryHasImages === true && images.length === 0) {
-        throw new Error("Retry the image prompt with its attachments");
-      }
-      runtime?.connection.dispose();
+      runtime.connection.dispose();
       this.runtimes.delete(record.id);
       if (hasSessionId(record)) {
         const resumed = this.runtime(record);
@@ -870,8 +1010,12 @@ export class Threads {
     const record = isNonEmpty(this.selectedId)
       ? this.findRecord(this.selectedId)
       : undefined;
-    const runtime = record ? this.runtimes.get(record.id) : undefined;
-    if (!record || !runtime) {
+    if (!record) {
+      return;
+    }
+    const runtime = this.runtime(record);
+    if (runtime.connection.stop) {
+      await runtime.connection.stop();
       return;
     }
     await Threads.cancelRuntime(record, runtime);
@@ -1036,8 +1180,8 @@ export class Threads {
           return;
         }
         runtime.closing = true;
-        await Threads.cancelRuntime(record, runtime, false);
         runtime.connection.dispose();
+        await Threads.cancelRuntime(record, runtime, false);
         this.runtimes.delete(record.id);
       })
     );
@@ -1183,7 +1327,9 @@ export class Threads {
       name: record.name,
       status: runtime?.status ?? record.status,
       steering:
-        runtime?.pending.slice(1).map(({ id, text }) => ({ id, text })) ?? [],
+        this.hostSteering.get(record.id) ??
+        runtime?.pending.slice(1).map(({ id, text }) => ({ id, text })) ??
+        [],
       streaming: Boolean(runtime?.streaming),
     };
   }
@@ -1285,28 +1431,46 @@ export class Threads {
   }
 
   private async load(record: StoredThread): Promise<void> {
-    if (!isNonEmpty(record.sessionId) || this.runtimes.has(record.id)) {
+    const existing = this.runtimes.get(record.id);
+    if (
+      !isNonEmpty(record.sessionId) ||
+      (existing && existing.restoreTranscript !== true)
+    ) {
       return;
     }
-    await this.reload(record, this.runtime(record));
+    const runtime = existing ?? this.runtime(record);
+    runtime.restoreTranscript = false;
+    await this.reload(record, runtime);
   }
 
   private async reload(record: StoredThread, runtime: Runtime): Promise<void> {
     if (!isNonEmpty(record.sessionId)) {
       return;
     }
+    const request = Symbol("transcript reload");
+    runtime.reloadRequest = request;
+    if (runtime.connection.resetTranscript) {
+      runtime.items = [];
+      runtime.updates = [];
+    }
     try {
       const setup = await runtime.connection.load(
         record.sessionId,
         record.workspace
       );
+      if (runtime.reloadRequest !== request || runtime.closing === true) {
+        return;
+      }
       runtime.configOptions = setup.configOptions ?? [];
       runtime.operations = setup.operations;
       stopStreaming(runtime);
-      runtime.status = "idle";
+      runtime.status = runtime.connection.submit ? record.status : "idle";
       record.error = undefined;
       record.authentication = undefined;
     } catch (error) {
+      if (runtime.reloadRequest !== request || runtime.closing === true) {
+        return;
+      }
       stopStreaming(runtime);
       runtime.status = "error";
       record.error = errorMessage(error);
