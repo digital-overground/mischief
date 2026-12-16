@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 /* oxlint-disable vitest/max-expects -- one integration test checks the full review, write, copy, command, and rejection flow. */
 
-import { getGitHubIssueRepository } from "../../../vscode-extension/src/projects/git.js";
+import { getGitHubIssueRepository } from "../../../shared/projects/git.js";
 import { readWorkspaceSettings } from "../../../vscode-extension/src/workspace-settings.js";
 import { workspaceContextItems } from "../context.js";
 import {
@@ -31,6 +31,7 @@ import {
   projectIssues,
   projectPreview,
   saveProject,
+  workspaceInventory,
   workspaceStatuses,
 } from "../projects.js";
 
@@ -120,8 +121,9 @@ describe("Host Project actions", () => {
       "parity@example.test",
     ]);
     await run("git", ["-C", project, "config", "user.name", "Parity test"]);
-    await writeFile(path.join(project, ".gitignore"), ".env\n");
+    await writeFile(path.join(project, ".gitignore"), ".env\ncache.note\n");
     await writeFile(path.join(project, ".env"), "LOCAL_ONLY=1\n");
+    await writeFile(path.join(project, "cache.note"), "Ignored local cache\n");
     await writeFile(path.join(project, "package.json"), "{}\n");
     await run("git", ["-C", project, "add", ".gitignore", "package.json"]);
     await run("git", ["-C", project, "commit", "-m", "fixture"]);
@@ -131,8 +133,8 @@ describe("Host Project actions", () => {
       "not active"
     );
     const preview = await projectPreview(project);
-    expect(preview.entries).toContain(".env");
-    expect(preview.selected).not.toContain(".env");
+    expect(preview.entries).toStrictEqual([".env", "cache.note"]);
+    expect(preview.selected).toStrictEqual([]);
     const choice = {
       command: "printf setup > setup-marker",
       hashes: preview.hashes,
@@ -187,9 +189,14 @@ describe("Host Project actions", () => {
     await deactivateWorkspace(project, profile);
     const afterClose = await snapshot(profile);
     expect(afterClose.workspaces).toMatchObject([{ path: workspace }]);
-    await expect(workspaceStatuses(profile)).resolves.toMatchObject([
-      { branch: "main", path: project, projectRoot: project },
-      { branch: "feature-one", path: workspace, projectRoot: project },
+    await expect(workspaceInventory(profile)).resolves.toMatchObject([
+      { active: false, branch: "main", path: project, projectRoot: project },
+      {
+        active: true,
+        branch: "feature-one",
+        path: workspace,
+        projectRoot: project,
+      },
     ]);
     await expect(activateDiscoveredWorkspace(root, profile)).rejects.toThrow(
       "not in a discovered Project"

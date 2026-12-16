@@ -13,10 +13,13 @@ import path from "node:path";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { exec } from "../exec";
+import { ProfileDatabase } from "../../../shared/profile/profile-database";
+import { exec } from "../../../shared/projects/exec";
+import {
+  copyIgnoredWorkspaceFiles,
+  ignoredWorkspaceFiles,
+} from "../../../shared/projects/git";
 import { isNonEmpty } from "../present";
-import { ProfileDatabase } from "../profile-database/profile-database";
-import { copyIgnoredWorkspaceFiles, ignoredWorkspaceFiles } from "./git";
 import { issueWorkspaceName, locateWorkspace, Projects } from "./projects";
 
 const log = vi.fn<(message: string) => void>();
@@ -451,9 +454,9 @@ describe("projects module", () => {
   ])(
     "generates the issue Workspace name for #%i",
     (number, title, expected) => {
-      expect(
-        issueWorkspaceName({ number, title, url: "https://example.test/issue" })
-      ).toBe(expected);
+      expect(issueWorkspaceName({ identifier: String(number), title })).toBe(
+        expected
+      );
     }
   );
 
@@ -462,7 +465,6 @@ describe("projects module", () => {
       issueWorkspaceName({
         identifier: "MIS-123",
         title: "Linear task",
-        url: "https://linear.app/issue/MIS-123",
       })
     ).toBe("issue-mis-123_linear-task");
   });

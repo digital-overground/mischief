@@ -1,4 +1,4 @@
-import { exec } from "../exec";
+import { exec } from "../../../shared/projects/exec";
 import { isRecord } from "../present";
 import type { GitHubIssue } from "./projects";
 

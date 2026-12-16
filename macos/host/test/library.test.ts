@@ -12,8 +12,10 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { describe, test } from "vitest";
+import { describe, test, vi } from "vitest";
 
+import { ProfileDatabase } from "../../../shared/profile/profile-database.js";
+import { PROFILE_DATABASE_DIRECTORY } from "../../../shared/profile/profile-files.js";
 import {
   snapshot,
   selectThread,
@@ -85,6 +87,92 @@ describe("Default profile database", () => {
       assert.equal(after.attention, 0);
     } finally {
       await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  test("the Host and the editor share profile records and reject mismatched filenames", async () => {
+    const profile = await realpath(
+      await mkdtemp(path.join(tmpdir(), "mischief-shared-profile-"))
+    );
+    const root = path.join(profile, PROFILE_DATABASE_DIRECTORY);
+    const editorWorkspace = path.join(profile, "editor");
+    const hostWorkspace = path.join(profile, "host");
+    const invalidWorkspace = path.join(profile, "invalid");
+    const threadId = "11111111-1111-4111-8111-111111111111";
+    const logs = vi.fn<(message: string) => void>();
+    const database = await ProfileDatabase.open({
+      instanceId: "22222222-2222-4222-8222-222222222222",
+      log: logs,
+      profileDirectory: profile,
+    });
+    try {
+      await Promise.all(
+        [editorWorkspace, hostWorkspace, invalidWorkspace].map(
+          async (folder) => {
+            await mkdir(folder);
+          }
+        )
+      );
+      await database.apply({
+        type: "activateWorkspace",
+        workspace: { path: editorWorkspace },
+      });
+      const before = await snapshot(root);
+      assert.deepEqual(
+        before.workspaces.map((workspace) => workspace.path),
+        [editorWorkspace]
+      );
+      execFileSync("git", ["-C", hostWorkspace, "init", "-q"]);
+      await activateWorkspace(hostWorkspace, root);
+      await selectThread(hostWorkspace, threadId, root);
+      await writeFile(
+        path.join(root, "workspaces", "wrong.json"),
+        JSON.stringify({
+          path: invalidWorkspace,
+          status: "active",
+          version: 1,
+          writtenAt: 1,
+        })
+      );
+      await writeFile(
+        path.join(root, "selections", "wrong.json"),
+        JSON.stringify({
+          threadId,
+          version: 1,
+          workspace: invalidWorkspace,
+          writtenAt: 1,
+        })
+      );
+      const expected = [editorWorkspace, hostWorkspace];
+      const after = await snapshot(root);
+      assert.deepEqual(
+        after.workspaces.map((workspace) => workspace.path),
+        expected
+      );
+      await vi.waitFor(() => {
+        for (const folder of ["workspaces", "selections"]) {
+          assert.ok(
+            logs.mock.calls.some(([message]) =>
+              message.endsWith(`${folder}/wrong.json`)
+            )
+          );
+        }
+        const current = database.snapshot();
+        assert.deepEqual(
+          current.workspaces.map((workspace) => workspace.path),
+          expected
+        );
+        assert.deepEqual(
+          current.selections.map(({ workspace, threadId: selected }) => ({
+            selected,
+            workspace,
+          })),
+          [{ selected: threadId, workspace: hostWorkspace }]
+        );
+      });
+    } finally {
+      await database.dispose();
+      await rm(profile, { force: true, recursive: true });
     }
   });
 

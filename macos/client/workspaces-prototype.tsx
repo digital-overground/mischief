@@ -3,9 +3,9 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import { SvgIcon } from "../../shared/icons/icon";
+import type { GitProject } from "../../shared/projects/git";
 import { StatusIndicator } from "../../shared/webview/thread/navigator-pane";
 import { SplitView } from "../../shared/webview/thread/split-view";
-import type { GitProject } from "../../vscode-extension/src/projects/git";
 
 declare const previewProject: GitProject;
 

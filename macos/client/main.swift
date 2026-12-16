@@ -513,6 +513,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             send(body)
         case "agentStatus", "appSettings", "setAppSetting":
             send(body)
+        case "workspaceInventory":
+            guard hostFeatures.contains(action) else { unsupportedHostAction(body); return }
+            send(body)
         case "workspaceStatus":
             guard hostFeatures.contains("projects") else { unsupportedHostAction(body); return }
             send(body)

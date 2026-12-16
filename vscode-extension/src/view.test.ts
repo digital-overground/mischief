@@ -14,8 +14,8 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, test, vi } from "vitest";
 
+import { exec } from "../../shared/projects/exec";
 import type { AgentStatus } from "./agents/service";
-import { exec } from "./exec";
 import { isNonEmpty } from "./present";
 import { projectsFixture } from "./projects/projects-fixture";
 import { projectSetupInputs, setupCommandHash } from "./projects/setup";
@@ -187,7 +187,6 @@ describe("view provider", () => {
       );
       let receive: ((message: unknown) => void) | undefined;
       let shows = 0;
-      vscode.showInputBox.mockReset().mockResolvedValue("cancelled");
       await provider.resolveWebviewView(
         testValue<never>({
           onDidDispose: vi.fn<() => void>(),
@@ -210,7 +209,7 @@ describe("view provider", () => {
           },
         })
       );
-      await provider.newWorkspace(root);
+      await provider.createWorkspace(root, "cancelled");
       expect(createWorkspace).not.toHaveBeenCalled();
       expect(shows).toBe(1);
       await expect(readWorkspaceSettings(root)).resolves.toMatchObject({
@@ -293,6 +292,7 @@ describe("view provider", () => {
           expect(postMessage).toHaveBeenCalledWith(
             expect.objectContaining({
               entries: ["notes.txt"],
+              selected: [],
               type: "showProjectSetup",
             })
           );
@@ -387,7 +387,6 @@ describe("view provider", () => {
         ungrouped: [],
       });
       vscode.assignWorkspaceColors = false;
-      vscode.showInputBox.mockReset().mockResolvedValue("new");
       let receive: ((message: unknown) => void) | undefined;
       const posted: unknown[] = [];
       const starts: unknown[] = [];
@@ -448,8 +447,8 @@ describe("view provider", () => {
           },
         })
       );
-      await provider.newWorkspace(root);
-      await provider.newWorkspace(root);
+      await provider.createWorkspace(root, "new");
+      await provider.createWorkspace(root, "new");
       expect(starts[0]).toStrictEqual([
         {
           path: path.join(parent, "first"),
@@ -461,7 +460,7 @@ describe("view provider", () => {
         path.join(root, ".gitignore"),
         ".env\n.env.production\n.envrc\n.envrc.local\n*.xcconfig\nnotes.txt\ncache/\n# changed\n"
       );
-      await provider.newWorkspace(root);
+      await provider.createWorkspace(root, "new");
       const workspacePreview = {
         branch: "new",
         path: path.join(
@@ -878,624 +877,68 @@ describe("view provider", () => {
     }
   });
 
-  test("lists Project issues and opens one externally without closing the picker", async () => {
-    const parent = await mkdtemp(path.join(os.tmpdir(), "mischief-issues-"));
-    const root = path.join(parent, "project");
-    try {
-      await mkdir(root);
-      await exec("git", ["-C", root, "init"]);
-      vscode.showQuickPick
-        .mockReset()
-        .mockResolvedValueOnce({ label: "GitHub", provider: "github" });
-      let receive: ((message: unknown) => void) | undefined;
-      let accept: (() => void) | undefined;
-      let hidden: (() => void) | undefined;
-      let triggerButton:
-        | ((event: { item: { issue: unknown } }) => Promise<void>)
-        | undefined;
-      const picker = {
-        activeItems: [],
-        dispose: vi.fn<() => void>(),
-        hide: vi.fn<() => void>(() => hidden?.()),
-        items: testValue<
-          { buttons?: unknown[]; issue: unknown; label: string }[]
-        >([]),
-        onDidAccept: vi.fn<(listener: () => void) => { dispose: () => void }>(
-          (listener) => {
-            accept = listener;
-            return { dispose: vi.fn<() => void>() };
-          }
-        ),
-        onDidHide: vi.fn<(listener: () => void) => { dispose: () => void }>(
-          (listener) => {
-            hidden = listener;
-            return { dispose: vi.fn<() => void>() };
-          }
-        ),
-        onDidTriggerItemButton: vi.fn<
-          (
-            listener: (event: { item: { issue: unknown } }) => Promise<void>
-          ) => {
-            dispose: () => void;
-          }
-        >((listener) => {
-          triggerButton = listener;
-          return { dispose: vi.fn<() => void>() };
-        }),
-        selectedItems: testValue<{ issue: unknown }[]>([]),
-        show: vi.fn<() => void>(),
-        title: "",
-      };
-      let sourceAccept: (() => void) | undefined;
-      let sourceHidden: (() => void) | undefined;
-      const sourcePicker = {
-        activeItems: testValue<
-          { branch?: { current: boolean; name: string } }[]
-        >([]),
-        dispose: vi.fn<() => void>(),
-        hide: vi.fn<() => void>(() => sourceHidden?.()),
-        items: testValue<
-          {
-            branch?: { current: boolean; name: string };
-            description?: string;
-            kind?: number;
-            label: string;
-          }[]
-        >([]),
-        onDidAccept: vi.fn<(listener: () => void) => { dispose: () => void }>(
-          (listener) => {
-            sourceAccept = listener;
-            return { dispose: vi.fn<() => void>() };
-          }
-        ),
-        onDidHide: vi.fn<(listener: () => void) => { dispose: () => void }>(
-          (listener) => {
-            sourceHidden = listener;
-            return { dispose: vi.fn<() => void>() };
-          }
-        ),
-        selectedItems: testValue<
-          { branch?: { current: boolean; name: string } }[]
-        >([]),
-        show: vi.fn<() => void>(),
-        title: "",
-      };
-      vscode.assignWorkspaceColors = false;
-      vscode.createQuickPick
-        .mockReset()
-        .mockReturnValueOnce(picker)
-        .mockReturnValueOnce(sourcePicker);
-      vscode.executeCommand.mockClear();
-      vscode.openExternal.mockClear();
-      vscode.showErrorMessage.mockClear();
-      vscode.showInputBox
-        .mockReset()
-        .mockResolvedValueOnce("atomicobject/gilligan-golf")
-        .mockResolvedValueOnce("Edited Name");
-      const createWorkspace = vi.fn<() => Promise<string>>(async () => {
-        await Promise.resolve();
-        return "/worktree";
-      });
-      const sourceBranches = vi.fn<() => Promise<unknown[]>>(async () => {
-        await Promise.resolve();
-        return [
-          {
-            ahead: 2,
-            behind: 1,
-            current: true,
-            name: "main",
-            remoteOnly: false,
-          },
-          { current: false, name: "alpha", remoteOnly: false },
-          { current: false, name: "origin/release", remoteOnly: true },
-        ];
-      });
-      const snapshot = projectsFixture({
-        projects: [
-          {
-            name: "project",
-            root,
-            workspaces: [
-              {
-                ahead: 0,
-                behind: 0,
-                changes: 0,
-                current: false,
-                linked: true,
-                name: "worktree",
-                path: "/worktree",
-              },
-            ],
-          },
-        ],
-        ungrouped: [],
-      });
-      const listOpenIssues = vi.fn<
-        (
-          root: string,
-          chooseRepository: (
-            defaultRepository: string
-          ) => Promise<string | undefined>
-        ) => Promise<unknown[] | undefined>
-      >(async (_root, chooseRepository) => {
-        const repository = await chooseRepository(
-          "Golf-With-GIlligan/gilligan-mono"
-        );
-        return isNonEmpty(repository)
-          ? [
-              {
-                number: 6,
-                title: "First issue",
-                url: "https://example.test/6",
-              },
-              {
-                number: 9,
-                title: "Second issue",
-                url: "https://example.test/9",
-              },
-            ]
-          : undefined;
-      });
-      const projects = {
-        createWorkspace,
-        listOpenIssues,
-        open: vi.fn<() => Promise<unknown>>(async () => {
-          await Promise.resolve();
-          return projectsFixture({
-            projects: [{ name: "project", root, workspaces: [] }],
-            ungrouped: [],
-          });
-        }),
-        refresh: vi.fn<() => Promise<unknown>>(async () => {
-          await Promise.resolve();
-          return snapshot;
-        }),
-        sourceBranches,
-      };
-      const storage = {
-        get: (_key: string, fallback: unknown) => fallback,
-        update: vi.fn<() => Promise<void>>(async () => {
-          await Promise.resolve();
-        }),
-      };
-      const provider = new MischiefView(
-        testValue<never>(projects),
-        testValue<never>({
-          onChange: vi.fn<() => void>(),
-          snapshot: () => ({ threads: [] }),
-        }),
-        testValue<never>({ fsPath: process.cwd() }),
-        testValue<never>(storage),
-        testValue<never>(profileDatabase())
-      );
-      await provider.initialize(root);
-      await provider.resolveWebviewView(
-        testValue<never>({
-          onDidDispose: vi.fn<() => void>(),
-          webview: {
-            asWebviewUri: (uri: { fsPath: string }) => ({
-              toString: () => `webview:${uri.fsPath}`,
-            }),
-            cspSource: "webview-csp",
-            html: "",
-            onDidReceiveMessage: (listener: (message: unknown) => void) => {
-              receive = listener;
-            },
-            options: {},
-            postMessage: (message: { type: string }) => {
-              if (message.type === "showProjectSetup") {
-                receive?.({
-                  command: "",
-                  project: root,
-                  selected: [],
-                  type: "saveProjectSetup",
-                });
-              }
-            },
-          },
-        })
-      );
-
-      receive?.({ path: root, type: "openIssues" });
-      await vi.waitFor(() => {
-        expect({
-          items: picker.items.map((item) => {
-            const button = testValue<
-              { iconPath: { id: string }; tooltip: string } | undefined
-            >(item.buttons?.[0]);
-            return {
-              button: button && {
-                icon: button.iconPath.id,
-                tooltip: button.tooltip,
-              },
-              label: item.label,
-            };
-          }),
-          title: picker.title,
-        }).toStrictEqual({
-          items: [
-            {
-              button: { icon: "link-external", tooltip: "Open #6 on GitHub" },
-              label: "#6 First issue",
-            },
-            {
-              button: { icon: "link-external", tooltip: "Open #9 on GitHub" },
-              label: "#9 Second issue",
-            },
-          ],
-          title: "Open GitHub Issues · project",
-        });
-      });
-
-      await triggerButton?.({ item: picker.items[1] });
-      vscode.openExternal.mockRejectedValueOnce(new Error("blocked"));
-      await triggerButton?.({ item: picker.items[0] });
-
-      expect({
-        errors: vscode.showErrorMessage.mock.calls,
-        hidden: picker.hide.mock.calls.length,
-        opened: vscode.openExternal.mock.calls,
-        sourceRequests: sourceBranches.mock.calls.length,
-      }).toStrictEqual({
-        errors: [["Mischief: Could not open #6: blocked"]],
-        hidden: 0,
-        opened: [
-          [{ value: "https://example.test/9" }],
-          [{ value: "https://example.test/6" }],
-        ],
-        sourceRequests: 0,
-      });
-
-      picker.selectedItems = [picker.items[1]];
-      accept?.();
-      await vi.waitFor(() => {
-        expect(sourcePicker.show).toHaveBeenCalledOnce();
-      });
-      sourcePicker.selectedItems = [
-        testValue<{ branch: { current: boolean; name: string } }>(
-          sourcePicker.items.find(
-            (item) => item.branch?.name === "origin/release"
-          )
-        ),
-      ];
-      sourceAccept?.();
-      await vi.waitFor(() => {
-        expect(vscode.executeCommand).toHaveBeenCalledWith(
-          "vscode.openFolder",
-          { fsPath: "/worktree" },
-          { forceNewWindow: true }
-        );
-      });
-      const [repositoryOptions] = testValue<
-        [{ prompt: string; title: string; value: string }]
-      >(vscode.showInputBox.mock.calls[0]);
-      const [nameOptions] = testValue<
-        [{ prompt: string; title: string; value: string }]
-      >(vscode.showInputBox.mock.calls[1]);
-
-      expect({
-        created: createWorkspace.mock.calls,
-        hidden: picker.hide.mock.calls.length,
-        name: {
-          prompt: nameOptions.prompt,
-          title: nameOptions.title,
-          value: nameOptions.value,
-        },
-        opened: vscode.executeCommand.mock.calls,
-        pending: storage.update.mock.calls,
-        repository: {
-          prompt: repositoryOptions.prompt,
-          title: repositoryOptions.title,
-          value: repositoryOptions.value,
-        },
-        repositoryRequests: listOpenIssues.mock.calls.map(
-          ([project]) => project
-        ),
-        sourceActive: sourcePicker.activeItems.map((item) => item.branch?.name),
-        sourceItems: sourcePicker.items.map(({ description, kind, label }) => ({
-          ...(isNonEmpty(description) ? { description } : {}),
-          ...(kind === undefined ? {} : { kind }),
-          label,
-        })),
-        sourceRequests: sourceBranches.mock.calls,
-        sourceTitle: sourcePicker.title,
-      }).toStrictEqual({
-        created: [[root, "Edited Name", "origin/release"]],
-        hidden: 1,
-        name: {
-          prompt: "Create a linked worktree and branch from origin/release",
-          title: "New Workspace for #9",
-          value: "issue-9_second-issue",
-        },
-        opened: [
-          [
-            "vscode.openFolder",
-            { fsPath: "/worktree" },
-            { forceNewWindow: true },
-          ],
-        ],
-        pending: [
-          [
-            "mischief.startWorkspaces",
-            [
-              {
-                path: "/worktree",
-                prompt:
-                  "start planning work on GitHub issue #9. Read it with gh issue view https://example.test/9 --comments.  return to the user once you've read the issue and give them a summary of the item",
-              },
-            ],
-          ],
-        ],
-        repository: {
-          prompt: "Enter the GitHub issue repository as owner/repo",
-          title: "Issue Repository for project",
-          value: "Golf-With-GIlligan/gilligan-mono",
-        },
-        repositoryRequests: [root],
-        sourceActive: ["main"],
-        sourceItems: [
-          { kind: -1, label: "Local" },
-          { description: "↑2 ↓1", label: "main" },
-          { description: "local only", label: "alpha" },
-          { kind: -1, label: "Remote only" },
-          { label: "origin/release" },
-        ],
-        sourceRequests: [[root]],
-        sourceTitle: "Source Branch for #9",
-      });
-      vscode.assignWorkspaceColors = true;
-    } finally {
-      await rm(parent, { force: true, recursive: true });
-    }
-  });
-
-  test("starts a Workspace from a Linear issue with a Linear reading prompt", async () => {
-    const parent = await mkdtemp(path.join(os.tmpdir(), "mischief-linear-"));
-    const root = path.join(parent, "project");
-    await mkdir(root);
-    await exec("git", ["-C", root, "init"]);
+  test("routes the shared Workspace picker to Host lookups, not native pickers", async () => {
+    const branches = [{ current: true, name: "main", remoteOnly: false }];
+    const request = vi.fn<
+      (action: string, fields: Record<string, unknown>) => Promise<unknown>
+    >(async () => await Promise.resolve(branches));
+    const postMessage = vi.fn<(message: unknown) => void>();
     let receive: ((message: unknown) => void) | undefined;
-    let issueAccept: (() => void) | undefined;
-    let issueHidden: (() => void) | undefined;
-    let branchAccept: (() => void) | undefined;
-    let branchHidden: (() => void) | undefined;
-    let pending: { path: string; prompt?: string }[] = [];
-    const issuePicker = {
-      dispose: vi.fn<() => void>(),
-      hide: vi.fn<() => void>(() => issueHidden?.()),
-      items: testValue<{ issue: unknown; label: string }[]>([]),
-      onDidAccept: vi.fn<(listener: () => void) => { dispose: () => void }>(
-        (listener) => {
-          issueAccept = listener;
-          return { dispose: vi.fn<() => void>() };
-        }
-      ),
-      onDidHide: vi.fn<(listener: () => void) => { dispose: () => void }>(
-        (listener) => {
-          issueHidden = listener;
-          return { dispose: vi.fn<() => void>() };
-        }
-      ),
-      onDidTriggerItemButton: vi.fn<
-        (listener: (event: { item: { issue: unknown } }) => Promise<void>) => {
-          dispose: () => void;
-        }
-      >(() => ({ dispose: vi.fn<() => void>() })),
-      selectedItems: testValue<{ issue: unknown }[]>([]),
-      show: vi.fn<() => void>(),
-      title: "",
-    };
-    const branchPicker = {
-      dispose: vi.fn<() => void>(),
-      hide: vi.fn<() => void>(() => branchHidden?.()),
-      items: testValue<
-        {
-          branch?: { current: boolean; name: string };
-          description?: string;
-          kind?: number;
-          label: string;
-        }[]
-      >([]),
-      onDidAccept: vi.fn<(listener: () => void) => { dispose: () => void }>(
-        (listener) => {
-          branchAccept = listener;
-          return { dispose: vi.fn<() => void>() };
-        }
-      ),
-      onDidHide: vi.fn<(listener: () => void) => { dispose: () => void }>(
-        (listener) => {
-          branchHidden = listener;
-          return { dispose: vi.fn<() => void>() };
-        }
-      ),
-      selectedItems: testValue<
-        { branch?: { current: boolean; name: string } }[]
-      >([]),
-      show: vi.fn<() => void>(),
-      title: "",
-    };
-    const issue = {
-      identifier: "MIS-123",
-      title: "Linear task",
-      url: "https://linear.app/digital-overground/issue/MIS-123",
-    };
-    const createWorkspace = vi.fn<() => Promise<string>>(async () => {
-      await Promise.resolve();
-      return "/worktree";
-    });
-    const projects = {
-      createWorkspace,
-      listOpenIssues: vi.fn<() => Promise<unknown[]>>(),
-      listOpenLinearIssues: vi.fn<() => Promise<unknown[]>>(async () => {
-        await Promise.resolve();
-        return [issue];
+    vscode.createQuickPick.mockClear();
+    vscode.showInputBox.mockClear();
+    const provider = new MischiefView(
+      testValue<never>({}),
+      testValue<never>({
+        onChange: vi.fn<() => void>(),
+        snapshot: () => ({ threads: [] }),
       }),
-      open: async () => {
-        await Promise.resolve();
-        return projectsFixture({
-          projects: [{ name: "project", root, workspaces: [] }],
-          ungrouped: [],
-        });
-      },
-      refresh: async () => {
-        await Promise.resolve();
-        return projectsFixture({
-          projects: [
-            {
-              name: "project",
-              root,
-              workspaces: [
-                {
-                  ahead: 0,
-                  behind: 0,
-                  changes: 0,
-                  current: false,
-                  linked: true,
-                  name: "worktree",
-                  path: "/worktree",
-                },
-              ],
-            },
-          ],
-          ungrouped: [],
-        });
-      },
-      sourceBranches: vi.fn<() => Promise<unknown[]>>(async () => {
-        await Promise.resolve();
-        return [{ current: true, name: "main", remoteOnly: false }];
-      }),
-    };
-    const storage = {
-      get: (key: string, fallback: unknown) =>
-        key === "mischief.startWorkspaces" ? pending : fallback,
-      update: (key: string, value: unknown) => {
-        if (key === "mischief.startWorkspaces") {
-          pending = testValue<typeof pending>(value);
-        }
-      },
-    };
-    vscode.assignWorkspaceColors = false;
-    vscode.showQuickPick
-      .mockReset()
-      .mockResolvedValueOnce({ label: "Linear", provider: "linear" });
-    vscode.createQuickPick
-      .mockReset()
-      .mockReturnValueOnce(issuePicker)
-      .mockReturnValueOnce(branchPicker);
-    vscode.showInputBox.mockReset().mockResolvedValueOnce("linear-task");
-    try {
-      const provider = new MischiefView(
-        testValue<never>(projects),
-        testValue<never>({
-          onChange: vi.fn<() => void>(),
-          openWorkspace: vi.fn<() => Promise<void>>(async () => {
-            await Promise.resolve();
+      testValue<never>({ fsPath: process.cwd() }),
+      testValue<never>({ get: (_key: string, fallback: unknown) => fallback }),
+      testValue<never>(profileDatabase()),
+      undefined,
+      undefined,
+      { request }
+    );
+    await provider.resolveWebviewView(
+      testValue<never>({
+        onDidDispose: vi.fn<() => void>(),
+        webview: {
+          asWebviewUri: (uri: { fsPath: string }) => ({
+            toString: () => `webview:${uri.fsPath}`,
           }),
-          preferredAgentId: () => "magpi-acp",
-          snapshot: () => ({ threads: [] }),
-        }),
-        testValue<never>({ fsPath: process.cwd() }),
-        testValue<never>(storage),
-        testValue<never>(profileDatabase())
-      );
-      await provider.initialize(root);
-      await provider.resolveWebviewView(
-        testValue<never>({
-          onDidDispose: vi.fn<() => void>(),
-          webview: {
-            asWebviewUri: (uri: { fsPath: string }) => ({
-              toString: () => `webview:${uri.fsPath}`,
-            }),
-            cspSource: "webview-csp",
-            html: "",
-            onDidReceiveMessage: (listener: (message: unknown) => void) => {
-              receive = listener;
-            },
-            options: {},
-            postMessage: (message: { type: string }) => {
-              if (message.type === "showProjectSetup") {
-                receive?.({
-                  command: "",
-                  project: root,
-                  selected: [],
-                  type: "saveProjectSetup",
-                });
-              }
-            },
+          cspSource: "webview-csp",
+          html: "",
+          onDidReceiveMessage: (listener: (message: unknown) => void) => {
+            receive = listener;
           },
-        })
-      );
-
-      receive?.({ path: root, type: "openIssues" });
-      await vi.waitFor(() => {
-        expect(issuePicker.show).toHaveBeenCalledOnce();
-      });
-      expect({
-        calledGitHub: projects.listOpenIssues.mock.calls,
-        calledLinear: projects.listOpenLinearIssues.mock.calls,
-        items: issuePicker.items.map((item) => item.label),
-        title: issuePicker.title,
-      }).toStrictEqual({
-        calledGitHub: [],
-        calledLinear: [[root]],
-        items: ["MIS-123 Linear task"],
-        title: "Open Linear Issues · project",
-      });
-
-      issuePicker.selectedItems = [issuePicker.items[0]];
-      issueAccept?.();
-      await vi.waitFor(() => {
-        expect(branchPicker.show).toHaveBeenCalledOnce();
-      });
-      expect(branchPicker.title).toBe("Source Branch for MIS-123");
-      branchPicker.selectedItems = [
-        testValue<{ branch: { current: boolean; name: string } }>(
-          branchPicker.items.find((item) => item.branch?.name === "main")
-        ),
-      ];
-      branchAccept?.();
-      await vi.waitFor(() => {
-        expect(pending).toHaveLength(1);
-      });
-      const [nameOptions] = testValue<
-        [
-          {
-            prompt: string;
-            title: string;
-            validateInput: (value: string) => string | undefined;
-            value: string;
-          },
-        ]
-      >(vscode.showInputBox.mock.calls[0]);
-      expect({
-        created: createWorkspace.mock.calls,
-        name: {
-          prompt: nameOptions.prompt,
-          title: nameOptions.title,
-          valid: nameOptions.validateInput("linear-task"),
-          value: nameOptions.value,
+          options: {},
+          postMessage,
         },
-        pending,
-      }).toStrictEqual({
-        created: [[root, "linear-task", "main"]],
-        name: {
-          prompt: "Create a linked worktree and branch from main",
-          title: "New Workspace for MIS-123",
-          valid: undefined,
-          value: "issue-mis-123_linear-task",
-        },
-        pending: [
-          {
-            path: "/worktree",
-            prompt:
-              "start planning work on Linear issue MIS-123. Read it with linear issue view MIS-123 --json. Return to the user once you've read the issue and give them a summary of the item",
-          },
-        ],
+      })
+    );
+    receive?.({ path: "/project", type: "openIssues" });
+    receive?.({
+      action: "projectBranches",
+      fields: { project: "/project" },
+      requestId: 1,
+      type: "workspaceWorkflowLookup",
+    });
+    await vi.waitFor(() => {
+      expect(postMessage).toHaveBeenCalledWith({
+        action: { project: "/project", type: "openIssues" },
+        type: "showWorkspaceWorkflow",
       });
-    } finally {
-      vscode.assignWorkspaceColors = true;
-      await rm(parent, { force: true, recursive: true });
-    }
+      expect(postMessage).toHaveBeenCalledWith({
+        requestId: 1,
+        type: "workspaceWorkflowResult",
+        value: branches,
+      });
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("projectBranches", {
+      project: "/project",
+    });
+    expect(vscode.createQuickPick).not.toHaveBeenCalled();
+    expect(vscode.showInputBox).not.toHaveBeenCalled();
   });
 
   test("shows inactive Thread history with compact times and reopens the selection", async () => {
@@ -1658,289 +1101,6 @@ describe("view provider", () => {
     );
     vi.useRealTimers();
   });
-
-  test("cancels the issue picker without mutation and reports no open issues", async () => {
-    let receive: ((message: unknown) => void) | undefined;
-    let hide: (() => void) | undefined;
-    const picker = {
-      dispose: vi.fn<() => void>(),
-      hide: vi.fn<() => void>(),
-      items: [],
-      onDidAccept: vi.fn<(_listener: () => void) => { dispose: () => void }>(
-        () => ({ dispose: vi.fn<() => void>() })
-      ),
-      onDidHide: vi.fn<(listener: () => void) => { dispose: () => void }>(
-        (listener) => {
-          hide = listener;
-          return { dispose: vi.fn<() => void>() };
-        }
-      ),
-      onDidTriggerItemButton: vi.fn<
-        (_listener: (event: unknown) => Promise<void>) => {
-          dispose: () => void;
-        }
-      >(() => ({ dispose: vi.fn<() => void>() })),
-      selectedItems: [],
-      show: vi.fn<() => void>(),
-      title: "",
-    };
-    vscode.createQuickPick.mockReturnValue(picker);
-    vscode.showQuickPick
-      .mockReset()
-      .mockResolvedValue({ label: "GitHub", provider: "github" });
-    vscode.showInformationMessage.mockClear();
-    const sourceBranches = vi.fn<() => Promise<unknown[]>>(async () => {
-      await Promise.resolve();
-      return [];
-    });
-    const createWorkspace = vi.fn<() => Promise<string>>(async () => {
-      await Promise.resolve();
-      return "/worktree";
-    });
-    const listOpenIssues = vi
-      .fn<() => Promise<unknown[]>>()
-      .mockResolvedValueOnce([
-        { number: 6, title: "First issue", url: "https://example.test/6" },
-      ])
-      .mockResolvedValueOnce([]);
-    const provider = new MischiefView(
-      testValue<never>({
-        createWorkspace,
-        listOpenIssues,
-        open: async () => {
-          await Promise.resolve();
-          return projectsFixture({
-            projects: [{ name: "project", root: "/project", workspaces: [] }],
-            ungrouped: [],
-          });
-        },
-        sourceBranches,
-      }),
-      testValue<never>({
-        onChange: vi.fn<() => void>(),
-        snapshot: () => ({ threads: [] }),
-      }),
-      testValue<never>({ fsPath: process.cwd() }),
-      testValue<never>({ get: (_key: string, fallback: unknown) => fallback }),
-      testValue<never>(profileDatabase())
-    );
-    await provider.initialize("/project");
-    await provider.resolveWebviewView(
-      testValue<never>({
-        onDidDispose: vi.fn<() => void>(),
-        webview: {
-          asWebviewUri: (uri: { fsPath: string }) => ({
-            toString: () => `webview:${uri.fsPath}`,
-          }),
-          cspSource: "webview-csp",
-          html: "",
-          onDidReceiveMessage: (listener: (message: unknown) => void) => {
-            receive = listener;
-          },
-          options: {},
-          postMessage: vi.fn<() => void>(),
-        },
-      })
-    );
-
-    receive?.({ path: "/project", type: "openIssues" });
-    await vi.waitFor(() => {
-      expect(picker.show).toHaveBeenCalledOnce();
-    });
-    hide?.();
-    await vi.waitFor(() => {
-      expect(picker.dispose).toHaveBeenCalledOnce();
-    });
-    receive?.({ path: "/project", type: "openIssues" });
-    await vi.waitFor(() => {
-      expect(vscode.showInformationMessage).toHaveBeenCalledExactlyOnceWith(
-        "No open GitHub issues for project."
-      );
-    });
-
-    expect(sourceBranches).not.toHaveBeenCalled();
-    expect(createWorkspace).not.toHaveBeenCalled();
-  });
-
-  test.each(["repository", "branches", "source", "name"])(
-    "stops at the %s step before creating a Workspace",
-    async (step) => {
-      vscode.showQuickPick
-        .mockReset()
-        .mockResolvedValueOnce({ label: "GitHub", provider: "github" });
-      let receive: ((message: unknown) => void) | undefined;
-      let accept: (() => void) | undefined;
-      let sourceAccept: (() => void) | undefined;
-      let sourceHidden: (() => void) | undefined;
-      const picker = {
-        dispose: vi.fn<() => void>(),
-        hide: vi.fn<() => void>(),
-        items: testValue<{ issue: unknown }[]>([]),
-        onDidAccept: vi.fn<(listener: () => void) => { dispose: () => void }>(
-          (listener) => {
-            accept = listener;
-            return { dispose: vi.fn<() => void>() };
-          }
-        ),
-        onDidHide: vi.fn<(_listener: () => void) => { dispose: () => void }>(
-          () => ({ dispose: vi.fn<() => void>() })
-        ),
-        onDidTriggerItemButton: vi.fn<
-          (_listener: (event: unknown) => Promise<void>) => {
-            dispose: () => void;
-          }
-        >(() => ({ dispose: vi.fn<() => void>() })),
-        selectedItems: testValue<{ issue: unknown }[]>([]),
-        show: vi.fn<() => void>(),
-        title: "",
-      };
-      const sourcePicker = {
-        activeItems: [],
-        dispose: vi.fn<() => void>(),
-        hide: vi.fn<() => void>(() => sourceHidden?.()),
-        items: testValue<{ branch?: { name: string } }[]>([]),
-        onDidAccept: vi.fn<(listener: () => void) => { dispose: () => void }>(
-          (listener) => {
-            sourceAccept = listener;
-            return { dispose: vi.fn<() => void>() };
-          }
-        ),
-        onDidHide: vi.fn<(listener: () => void) => { dispose: () => void }>(
-          (listener) => {
-            sourceHidden = listener;
-            return { dispose: vi.fn<() => void>() };
-          }
-        ),
-        selectedItems: testValue<{ branch?: { name: string } }[]>([]),
-        show: vi.fn<() => void>(),
-        title: "",
-      };
-      vscode.createQuickPick
-        .mockReset()
-        .mockReturnValueOnce(picker)
-        .mockReturnValueOnce(sourcePicker);
-      vscode.showInformationMessage.mockClear();
-      vscode.showInputBox.mockReset();
-      const cancelled: unknown = undefined;
-      vscode.showInputBox.mockResolvedValue(cancelled);
-      const createWorkspace = vi.fn<() => Promise<string>>(async () => {
-        await Promise.resolve();
-        return "/worktree";
-      });
-      const sourceBranches = vi.fn<() => Promise<unknown[]>>(async () => {
-        await Promise.resolve();
-        return step === "branches"
-          ? []
-          : [{ current: true, name: "main", remoteOnly: false }];
-      });
-      const provider = new MischiefView(
-        testValue<never>({
-          createWorkspace,
-          listOpenIssues: async (
-            _root: string,
-            chooseRepository: (
-              defaultRepository: string
-            ) => Promise<string | undefined>
-          ): Promise<unknown[] | undefined> => {
-            if (
-              step === "repository" &&
-              !isNonEmpty(await chooseRepository("owner/project"))
-            ) {
-              return undefined;
-            }
-            return [
-              {
-                number: 7,
-                title: "Create Workspace",
-                url: "https://example.test/7",
-              },
-            ];
-          },
-          open: async () => {
-            await Promise.resolve();
-            return projectsFixture({
-              projects: [{ name: "project", root: "/project", workspaces: [] }],
-              ungrouped: [],
-            });
-          },
-          sourceBranches,
-        }),
-        testValue<never>({
-          onChange: vi.fn<() => void>(),
-          snapshot: () => ({ threads: [] }),
-        }),
-        testValue<never>({ fsPath: process.cwd() }),
-        testValue<never>({
-          get: (_key: string, fallback: unknown) => fallback,
-        }),
-        testValue<never>(profileDatabase())
-      );
-      await provider.initialize("/project");
-      await provider.resolveWebviewView(
-        testValue<never>({
-          onDidDispose: vi.fn<() => void>(),
-          webview: {
-            asWebviewUri: (uri: { fsPath: string }) => ({
-              toString: () => `webview:${uri.fsPath}`,
-            }),
-            cspSource: "webview-csp",
-            html: "",
-            onDidReceiveMessage: (listener: (message: unknown) => void) => {
-              receive = listener;
-            },
-            options: {},
-            postMessage: vi.fn<() => void>(),
-          },
-        })
-      );
-
-      receive?.({ path: "/project", type: "openIssues" });
-      if (step !== "repository") {
-        await vi.waitFor(() => {
-          if (!picker.show.mock.calls.length) {
-            throw new Error("Issue picker is not open");
-          }
-        });
-        picker.selectedItems = [picker.items[0]];
-        accept?.();
-        if (step !== "branches") {
-          await vi.waitFor(() => {
-            if (!sourcePicker.show.mock.calls.length) {
-              throw new Error("Source picker is not open");
-            }
-          });
-          if (step === "source") {
-            sourceHidden?.();
-          } else {
-            sourcePicker.selectedItems = [
-              testValue<{
-                branch: { name: string };
-              }>(sourcePicker.items.find((item) => item.branch)),
-            ];
-            sourceAccept?.();
-          }
-        }
-      }
-      await vi.waitFor(() => {
-        expect({
-          information: vscode.showInformationMessage.mock.calls,
-          issueShows: picker.show.mock.calls.length,
-          namePrompts: vscode.showInputBox.mock.calls.length,
-          sourceRequests: sourceBranches.mock.calls.length,
-          sourceShows: sourcePicker.show.mock.calls.length,
-          workspaceCreations: createWorkspace.mock.calls.length,
-        }).toStrictEqual({
-          information:
-            step === "branches" ? [["No source branches for project."]] : [],
-          issueShows: step === "repository" ? 0 : 1,
-          namePrompts: step === "repository" || step === "name" ? 1 : 0,
-          sourceRequests: step === "repository" ? 0 : 1,
-          sourceShows: step === "repository" || step === "branches" ? 0 : 1,
-          workspaceCreations: 0,
-        });
-      });
-    }
-  );
 
   test("routes targeted history actions without opening native target pickers", async () => {
     vscode.showQuickPick.mockReset().mockImplementation(async (items) => {

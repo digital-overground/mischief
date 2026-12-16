@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 
 import type { AppSettings } from "../../shared/app-settings";
 import { isAppSettings } from "../../shared/app-settings";
+import { ProfileDatabase } from "../../shared/profile/profile-database";
 import { requestAgentInstall } from "./agents/install";
 import type { AgentService } from "./agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "./agents/update";
@@ -12,7 +13,6 @@ import { hostConnectionFactory } from "./host/host-agent-connection";
 import { HostAgentService } from "./host/host-agent-service";
 import { HostClient } from "./host/host-client";
 import { isNonEmpty } from "./present";
-import { ProfileDatabase } from "./profile-database/profile-database";
 import { locateWorkspace, Projects } from "./projects/projects";
 import {
   addOnInstallCommand,
