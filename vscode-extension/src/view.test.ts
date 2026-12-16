@@ -2188,19 +2188,9 @@ describe("view provider", () => {
     ]);
   });
 
-  test("opens the owning Workspace before requesting its Thread focus", async () => {
+  test("only selects Threads belonging to the current Workspace", async () => {
     vscode.executeCommand.mockClear();
-    let remoteSelectedAfterWindow = false;
-    const select = vi.fn<(id: string) => Promise<string | undefined>>(
-      async (id) => {
-        await Promise.resolve();
-        if (id === "remote-thread") {
-          remoteSelectedAfterWindow =
-            vscode.executeCommand.mock.calls.length > 0;
-        }
-        return id === "remote-thread" ? "/remote" : "/current";
-      }
-    );
+    const select = vi.fn<(id: string) => Promise<string | undefined>>();
     const threads = {
       onChange: vi.fn<() => void>(),
       openWorkspace: vi.fn<() => Promise<void>>(async () => {
@@ -2257,18 +2247,8 @@ describe("view provider", () => {
     await handle({ id: "local-thread", type: "selectThread" });
     await handle({ id: "remote-thread", type: "selectThread" });
 
-    expect({
-      remoteSelectedAfterWindow,
-      selects: select.mock.calls,
-    }).toStrictEqual({
-      remoteSelectedAfterWindow: true,
-      selects: [["local-thread"], ["remote-thread"]],
-    });
-    expect(vscode.executeCommand).toHaveBeenCalledExactlyOnceWith(
-      "vscode.openFolder",
-      { fsPath: "/remote" },
-      { forceNewWindow: true }
-    );
+    expect(select).toHaveBeenCalledExactlyOnceWith("local-thread");
+    expect(vscode.executeCommand).not.toHaveBeenCalled();
   });
 
   test("focuses Mischief when the owning Instance receives a remote Thread selection", async () => {
@@ -2675,7 +2655,7 @@ describe("view provider", () => {
     });
   });
 
-  test("loads static assets and counts visible Thread attention in the native badge", async () => {
+  test("loads static assets and scopes Threads and the native badge to the current Workspace", async () => {
     const postMessage = vi.fn<(message: unknown) => void>();
     const webview = {
       asWebviewUri: (uri: { fsPath: string }) => ({
@@ -2695,32 +2675,48 @@ describe("view provider", () => {
         emit = listener;
       },
       snapshot: () => ({
-        threads: ["waiting", "completed"].map((id) => ({
-          id,
-          indicator: id === "waiting" ? "waiting" : "completed",
-          name: id,
-          needsAttention,
+        threads: ["/workspace", "/sibling", "/other"].map((workspace) => ({
+          id: workspace,
+          indicator: "waiting",
+          name: workspace,
+          needsAttention: workspace !== "/workspace" || needsAttention,
           updatedAt: "2026-01-01T00:00:00.000Z",
-          workspace: "/workspace",
+          workspace,
         })),
+        workspace: "/workspace",
       }),
     };
     const provider = new MischiefView(
       testValue<never>({
         refresh: async () => {
           await Promise.resolve();
+          const workspace = {
+            ahead: 0,
+            behind: 0,
+            changes: 0,
+            current: true,
+            linked: false,
+            name: "workspace",
+            path: "/workspace",
+          };
           return projectsFixture({
-            projects: [],
-            ungrouped: [
+            projects: [
               {
-                ahead: 0,
-                behind: 0,
-                changes: 0,
-                current: false,
-                linked: false,
-                name: "workspace",
-                path: "/workspace",
+                root: "/workspace",
+                workspaces: [
+                  workspace,
+                  {
+                    ...workspace,
+                    current: false,
+                    linked: true,
+                    name: "sibling",
+                    path: "/sibling",
+                  },
+                ],
               },
+            ],
+            ungrouped: [
+              { ...workspace, current: false, name: "other", path: "/other" },
             ],
           });
         },
@@ -2734,8 +2730,8 @@ describe("view provider", () => {
     await provider.resolveWebviewView(testValue<never>(view));
 
     expect(testValue<{ badge?: unknown }>(view).badge).toStrictEqual({
-      tooltip: "2 Threads need attention",
-      value: 2,
+      tooltip: "1 Thread needs attention",
+      value: 1,
     });
     needsAttention = false;
     emit?.();
@@ -2750,6 +2746,10 @@ describe("view provider", () => {
           "codex-acp": `webview:${process.cwd()}/media/agents/codex-acp.svg`,
           "magpi-acp": `webview:${process.cwd()}/media/agents/magpi-acp.svg`,
         },
+        threads: {
+          threads: [expect.objectContaining({ workspace: "/workspace" })],
+          workspace: "/workspace",
+        },
       })
     );
     expect(webview.html).toContain('id="root"');
@@ -2760,7 +2760,7 @@ describe("view provider", () => {
     }).toStrictEqual({ csp: true, placeholders: false, uris: true });
   });
 
-  test("posts synchronized Workspace and Thread summaries after a database change", async () => {
+  test("refreshes navigation without showing Threads in a window with no current Workspace", async () => {
     const postMessage = vi.fn<(message: unknown) => void>();
     let databaseChanged: (() => void) | undefined;
     let workspaces: unknown[] = [];
@@ -2832,11 +2832,7 @@ describe("view provider", () => {
       expect(postMessage).toHaveBeenCalledWith(
         expect.objectContaining({
           projects: projectsSnapshot,
-          threads: testValue<unknown>(
-            expect.objectContaining({
-              threads: [expect.objectContaining({ workspace: "/remote" })],
-            })
-          ),
+          threads: { threads: [] },
           type: "state",
         })
       );

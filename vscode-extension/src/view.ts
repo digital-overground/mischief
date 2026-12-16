@@ -1310,16 +1310,11 @@ export class MischiefView implements vscode.WebviewViewProvider {
       const workspace = this.threads
         .snapshot()
         .threads.find((thread) => thread.id === data.id)?.workspace;
-      const { current, inventory, workspaces } =
-        this.projectsSnapshot.navigation;
       if (
         isNonEmpty(workspace) &&
-        (inventory ?? workspaces).some((item) => item.path === workspace)
+        workspace === this.projectsSnapshot.navigation.current?.workspace.path
       ) {
         await this.threads.select(data.id);
-        if (workspace !== current?.workspace.path) {
-          await this.openWorkspace(workspace);
-        }
       }
       return true;
     }
@@ -1875,16 +1870,17 @@ export class MischiefView implements vscode.WebviewViewProvider {
       .get<string>("fontFamily")
       ?.trim();
     const threads = this.threads.snapshot();
-    const { inventory, workspaces } = this.projectsSnapshot.navigation;
-    const visible = new Set(
-      (inventory ?? workspaces).map((workspace) => workspace.path)
+    const currentPath =
+      this.projectsSnapshot.navigation.current?.workspace.path;
+    const workspaceThreads = threads.threads.filter(
+      (thread) => thread.workspace === currentPath
     );
-    const attentionCount = threads.threads.filter(
-      (thread) => visible.has(thread.workspace) && thread.needsAttention
+    const attentionCount = workspaceThreads.filter(
+      (thread) => thread.needsAttention
     ).length;
     this.view.badge = attentionCount
       ? {
-          tooltip: `${attentionCount} Thread${attentionCount === 1 ? "" : "s"} need attention`,
+          tooltip: `${attentionCount} ${attentionCount === 1 ? "Thread needs" : "Threads need"} attention`,
           value: attentionCount,
         }
       : { tooltip: "", value: 0 };
@@ -1935,7 +1931,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
             },
           }
         : {}),
-      threads,
+      threads: { ...threads, threads: workspaceThreads },
       type: "state",
     } satisfies HostToWebviewMessage);
   }

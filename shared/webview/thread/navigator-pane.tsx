@@ -594,7 +594,7 @@ const WorkspaceInventory = ({
                 <details className="discovered-workspaces">
                   <summary>
                     {folded.length} discovered worktree
-                    {folded.length === 1 ? "" : "s"} with no Threads
+                    {folded.length === 1 ? "" : "s"}
                   </summary>
                   {folded.map(render)}
                 </details>
@@ -740,10 +740,8 @@ const NavigatorPaneView = ({
   const currentPath = current?.workspace.path;
   const currentProjectRoot = current?.projectRoot;
   let visibleWorkspaces: NavigatorWorkspace[] = [];
-  if (inventory !== undefined) {
-    visibleWorkspaces = inventory;
-  } else if (showAll) {
-    visibleWorkspaces = workspaces;
+  if (showAll) {
+    visibleWorkspaces = inventory ?? workspaces;
   } else if (current) {
     visibleWorkspaces = [current.workspace];
   }
@@ -970,13 +968,9 @@ const NavigatorPaneView = ({
         }
         expanded={expanded}
         flyout={false}
-        grouped={inventory !== undefined}
+        grouped={showAll && inventory !== undefined}
         currentPath={currentPath}
-        workspaces={
-          collapseAll && !showAll && current
-            ? [current.workspace]
-            : visibleWorkspaces
-        }
+        workspaces={visibleWorkspaces}
         now={now}
         onToggle={toggleCurrentWorkspace}
         projectRoot={currentProjectRoot}

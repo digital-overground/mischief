@@ -1544,7 +1544,7 @@ describe("React webview", () => {
     await unmount();
   });
 
-  test("folds empty linked worktrees but shows Threads in unopened checkouts", async () => {
+  test("keeps other Projects and worktrees in the Workspace browser, not the sidebar", async () => {
     const unmount = await renderApp();
     const projectRoot = "/repo";
     const primary = {
@@ -1554,6 +1554,7 @@ describe("React webview", () => {
     };
     const linked = { ...workspaceSummary("review"), linked: true, projectRoot };
     const empty = { ...workspaceSummary("empty"), linked: true, projectRoot };
+    const other = { ...workspaceSummary("other"), projectRoot: "/other" };
     act(() => {
       window.dispatchEvent(
         new MessageEvent<HostToWebviewMessage>("message", {
@@ -1562,13 +1563,13 @@ describe("React webview", () => {
             projects: {
               navigation: {
                 current: { projectRoot, workspace: primary },
-                inventory: [primary, linked, empty],
-                workspaces: [primary],
+                inventory: [primary, linked, empty, other],
+                workspaces: [primary, other],
               },
             },
             threads: {
               threads: [
-                threadSummary("review-thread", "Review Thread", linked.path),
+                threadSummary("repo-thread", "Repo Thread", primary.path),
               ],
             },
             type: "state",
@@ -1576,10 +1577,25 @@ describe("React webview", () => {
         })
       );
     });
+    expect({
+      threads: [
+        ...document.querySelectorAll("#navigator-list .thread-row .name"),
+      ].map((name) => name.textContent),
+      workspaces: [
+        ...document.querySelectorAll("#navigator-list .workspace-open .name"),
+      ].map((name) => name.textContent),
+    }).toStrictEqual({ threads: ["Repo Thread"], workspaces: ["dev"] });
+    toggleProjectsMenu();
+    expect(
+      [
+        ...document.querySelectorAll(
+          "#navigator-flyout-list .workspace-project h3"
+        ),
+      ].map((heading) => heading.textContent?.trim())
+    ).toStrictEqual(["other", "repo"]);
     const project = document.querySelector(
-      "#navigator-list .workspace-project"
+      '#navigator-flyout-list .workspace-project:has(h3[title="/repo"])'
     );
-    expect(project?.querySelector("h3")?.textContent?.trim()).toBe("repo");
     expect(
       [
         ...(project?.querySelectorAll(
@@ -1589,26 +1605,27 @@ describe("React webview", () => {
     ).toStrictEqual(["devPrimary"]);
     const folded = project?.querySelector("details");
     expect({
-      name: folded?.querySelector(".workspace-open .name")?.textContent,
+      names: [...(folded?.querySelectorAll(".workspace-open .name") ?? [])].map(
+        (name) => name.textContent
+      ),
       open: folded?.open,
       summary: folded?.querySelector("summary")?.textContent,
     }).toStrictEqual({
-      name: "empty",
+      names: ["review", "empty"],
       open: false,
-      summary: "1 discovered worktree with no Threads",
+      summary: "2 discovered worktrees",
     });
     const thread = project?.querySelector<HTMLButtonElement>(
       ".thread-row .row-open"
     );
-    expect(thread?.closest("details")).toBeNull();
-    if (thread?.textContent?.includes("Review Thread") !== true) {
-      throw new Error("Missing Review Thread");
+    if (thread?.textContent?.includes("Repo Thread") !== true) {
+      throw new Error("Missing Repo Thread");
     }
     act(() => {
-      thread?.click();
+      thread.click();
     });
     expect(postMessage).toHaveBeenLastCalledWith({
-      id: "review-thread",
+      id: "repo-thread",
       type: "selectThread",
     });
     await unmount();
@@ -1821,9 +1838,6 @@ describe("React webview", () => {
                   ...threadSummary("alpha-thread", "Alpha Thread", "/alpha"),
                   indicator: "active" as const,
                 },
-                threadSummary("linked-thread", "Linked Thread", "/linked"),
-                threadSummary("beta-thread", "Beta Thread", "/beta"),
-                threadSummary("loose-thread", "Loose Thread", "/loose"),
               ],
             },
             type: "state",
@@ -1883,12 +1897,7 @@ describe("React webview", () => {
       remoteMenus: 0,
       sameListControl: true,
       statusIcons: 1,
-      threadRows: [
-        "Alpha Thread",
-        "Beta Thread",
-        "Linked Thread",
-        "Loose Thread",
-      ],
+      threadRows: ["Alpha Thread"],
       toggles: 0,
     });
     postMessage.mockClear();
@@ -1903,22 +1912,6 @@ describe("React webview", () => {
     });
     expect(postMessage).toHaveBeenLastCalledWith({
       id: "alpha-thread",
-      type: "selectThread",
-    });
-    toggleProjectsMenu();
-    const remoteThread = [
-      ...document.querySelectorAll<HTMLButtonElement>(
-        "#navigator-flyout-list .thread-row .row-open"
-      ),
-    ].find((item) => item.textContent?.includes("Beta Thread"));
-    if (!remoteThread) {
-      throw new Error("Missing remote Thread item");
-    }
-    act(() => {
-      remoteThread.click();
-    });
-    expect(postMessage).toHaveBeenLastCalledWith({
-      id: "beta-thread",
       type: "selectThread",
     });
     toggleProjectsMenu();
@@ -2019,7 +2012,7 @@ describe("React webview", () => {
     await unmount();
   });
 
-  test("shows the Workspace header attention rollup across Workspaces", async () => {
+  test("shows the current Workspace's Thread attention in the header", async () => {
     const unmount = await renderApp();
     const sendState = (
       needsAttention: boolean,
@@ -2035,7 +2028,11 @@ describe("React webview", () => {
                 threads: [
                   threadSummary("idle", "Idle", "/current"),
                   {
-                    ...threadSummary("remote", "Remote", "/remote"),
+                    ...threadSummary(
+                      "attention",
+                      "Needs attention",
+                      "/current"
+                    ),
                     indicator,
                     needsAttention,
                   },
