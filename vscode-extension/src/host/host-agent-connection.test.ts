@@ -60,19 +60,6 @@ class FakeHost {
         workspace: "/work",
       });
     }
-    if (action === "agentHistory") {
-      return await Promise.resolve([
-        { cwd: "/work", sessionId: "old-session", title: "Previous" },
-      ]);
-    }
-    if (action === "threadAdopt") {
-      return await Promise.resolve({
-        agentId: "codex-acp",
-        id: fields?.threadId,
-        sessionId: fields?.sessionId,
-        workspace: "/work",
-      });
-    }
     if (action === "threadLoad") {
       const id = fields?.threadId;
       return await Promise.resolve({
@@ -434,21 +421,8 @@ describe("Host Agent connection", () => {
         ),
         connection.setConfig("session-1", "model", "fast"),
         connection.authenticate?.("login"),
-        connection.history("/work"),
       ])
-    ).resolves.toStrictEqual([
-      undefined,
-      undefined,
-      undefined,
-      [
-        {
-          cwd: "/work",
-          owner: "host",
-          sessionId: "old-session",
-          title: "Previous",
-        },
-      ],
-    ]);
+    ).resolves.toStrictEqual([undefined, undefined, undefined]);
   });
 
   test("forks a Host-owned Thread using the caller's canonical ID", async () => {
@@ -456,6 +430,17 @@ describe("Host Agent connection", () => {
     const connection = hostConnectionFactory(host)(handlers(), "codex-acp", {
       owner: "host",
       threadId: THREAD_ID,
+    });
+    host.emit({
+      threads: [
+        {
+          agentId: "codex-acp",
+          id: THREAD_ID,
+          sessionId: "adopted-session",
+          workspace: "/work",
+        },
+      ],
+      type: "threads",
     });
     await connection.load("adopted-session", "/work");
     const forkId = "123e4567-e89b-4d3a-a456-426614174001";
@@ -526,27 +511,6 @@ describe("Host Agent connection", () => {
     expect(metadata).toHaveBeenCalledWith({
       manualName: false,
       name: "Agent title",
-    });
-  });
-
-  test("adopts Host history using the canonical VS Code Thread ID", async () => {
-    const host = new FakeHost();
-    const connection = hostConnectionFactory(host)(handlers(), "codex-acp", {
-      owner: "host",
-      threadId: THREAD_ID,
-    });
-
-    await expect(
-      connection.load("adopted-session", "/work")
-    ).resolves.toMatchObject({ sessionId: "adopted-session" });
-    expect(host.requests).toContainEqual({
-      action: "threadAdopt",
-      fields: {
-        agentId: "codex-acp",
-        cwd: "/work",
-        sessionId: "adopted-session",
-        threadId: THREAD_ID,
-      },
     });
   });
 

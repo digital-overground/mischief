@@ -557,10 +557,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
                   let forkId = body["forkId"] as? String, UUID(uuidString: forkId) != nil,
                   let messageId = body["messageId"] as? String, !messageId.isEmpty else { return }
             send(body)
-        case "threadTranscript", "threadLoad", "threadPrompt", "threadCancel", "threadRetry", "threadRename", "threadRemove", "threadSetConfig", "acpRespondPermission", "acpRespondElicitation":
+        case "threadTranscript", "threadLoad", "threadPrompt", "threadCancel", "threadRetry", "threadSteer", "threadRename", "threadRemove", "threadSetConfig", "acpRespondPermission", "acpRespondElicitation":
             guard let threadId = body["threadId"] as? String,
                   UUID(uuidString: threadId) != nil else { return }
             if action == "threadTranscript" && pid != nil && !hostFeatures.contains("positionedTranscript") {
+                unsupportedHostAction(body)
+                return
+            }
+            if action == "threadSteer" && pid != nil && !hostFeatures.contains("hostTurnQueue") {
                 unsupportedHostAction(body)
                 return
             }

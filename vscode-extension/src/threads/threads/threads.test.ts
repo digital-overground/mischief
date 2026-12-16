@@ -20,7 +20,7 @@ import type {
   PromptImage,
   ThreadConfigOption,
 } from "../model";
-import type { ThreadHistoryEntry, ThreadsChange } from "./models";
+import type { ThreadsChange } from "./models";
 import { Threads } from "./threads";
 
 interface Deferred {
@@ -72,15 +72,6 @@ class FakeAgent {
     value: string | boolean;
   };
   disposed = false;
-  historyEntries: {
-    sessionId: string;
-    cwd: string;
-    title?: string;
-    updatedAt?: string;
-    preview?: string;
-    previewRole?: "user" | "assistant";
-  }[] = [];
-  historyCalls: string[] = [];
   forkCalls: { sessionId: string; cwd: string; messageId: string }[] = [];
   forkGate?: Deferred;
   navigateTreeCalls: {
@@ -173,11 +164,6 @@ class FakeAgent {
           operations: this.operations,
           sessionId: "forked-session",
         };
-      },
-      history: async (cwd) => {
-        await Promise.resolve();
-        this.historyCalls.push(cwd);
-        return this.historyEntries;
       },
       load: async (sessionId, cwd) => {
         await Promise.resolve();
@@ -1506,54 +1492,6 @@ describe("threads module", () => {
     });
   });
 
-  test("lists inactive Agent Threads for the current Workspace newest-first", async () => {
-    const agent = new FakeAgent();
-    agent.historyEntries = [
-      {
-        cwd: "/workspace",
-        sessionId: "session-1",
-        title: "Already open",
-        updatedAt: "2026-09-16T09:00:00.000Z",
-      },
-      {
-        cwd: "/workspace",
-        preview: "Fix the login cache",
-        previewRole: "user",
-        sessionId: "session-newest",
-        title: "Newest",
-        updatedAt: "2026-09-16T12:00:00.000Z",
-      },
-      {
-        cwd: "/other",
-        sessionId: "other-workspace",
-        title: "Other Workspace",
-        updatedAt: "2026-09-16T13:00:00.000Z",
-      },
-      { cwd: "/workspace", sessionId: "session-unknown" },
-    ];
-    const threads = createThreads(agent.factory);
-    await threads.openWorkspace("/workspace");
-    await threads.prompt("Register this session");
-
-    await expect(threads.history("magpi-acp")).resolves.toStrictEqual([
-      {
-        agentId: "magpi-acp",
-        preview: "Fix the login cache",
-        previewRole: "user",
-        sessionId: "session-newest",
-        title: "Newest",
-        updatedAt: "2026-09-16T12:00:00.000Z",
-      },
-      {
-        agentId: "magpi-acp",
-        sessionId: "session-unknown",
-        title: "Untitled Thread",
-      },
-    ]);
-    expect(agent.historyCalls).toStrictEqual(["/workspace"]);
-    expect(agent.disposed).toBeTruthy();
-  });
-
   test("authenticates through the selected Agent and retries on the same connection", async () => {
     const codex = new FakeAgent();
     codex.createError = Object.assign(new Error("Authentication required"), {
@@ -1735,12 +1673,6 @@ describe("threads module", () => {
   test("pins each Thread and history to its Agent across restoration", async () => {
     const magpi = new FakeAgent();
     const codex = new FakeAgent();
-    magpi.historyEntries = [
-      { cwd: "/workspace", sessionId: "session-1", title: "MagPi history" },
-    ];
-    codex.historyEntries = [
-      { cwd: "/workspace", sessionId: "session-1", title: "Codex history" },
-    ];
     const factory: AgentConnectionFactory = (handlers, id) =>
       id === "codex-acp"
         ? codex.factory(handlers, id)
@@ -1755,21 +1687,12 @@ describe("threads module", () => {
       magpiCreates: magpi.createCalls,
       owner: first.snapshot().selected?.agentId,
     }).toStrictEqual({ codexCreates: 1, magpiCreates: 0, owner: "codex-acp" });
-    const magpiHistory = await first.history("magpi-acp");
-    expect(magpiHistory.map(({ sessionId }) => sessionId)).toStrictEqual([
-      "session-1",
-    ]);
-    await expect(first.history("codex-acp")).resolves.toStrictEqual([]);
-    await first.reopen({
-      agentId: "magpi-acp",
-      sessionId: "session-1",
-      title: "MagPi history",
-    });
+    const magpiId = "10000000-0000-4000-8000-000000000007";
     const second = createThreads(factory, "magpi-acp", [
       {
         agentId: "magpi-acp",
         createdAt: "2026-09-12T12:00:00.000Z",
-        id: first.snapshot().selected?.id ?? "",
+        id: magpiId,
         name: "MagPi history",
         owner: "host",
         sessionId: "session-1",
@@ -1790,6 +1713,7 @@ describe("threads module", () => {
       },
     ]);
     await second.openWorkspace("/workspace");
+    await second.select(magpiId);
     if (codexId !== null && codexId !== undefined) {
       await second.select(codexId);
     }
@@ -1803,24 +1727,29 @@ describe("threads module", () => {
     }).toStrictEqual({
       codexLoads: 1,
       ids: ["codex-acp", "magpi-acp"],
-      magpiLoads: 2,
+      magpiLoads: 1,
     });
   });
 
-  test("reopens an Agent session once as the selected durable Thread", async () => {
+  test("selects a Host-adopted session without loading the Thread twice", async () => {
     const agent = new FakeAgent();
     agent.replayOnLoad = true;
-    const threads = createThreads(agent.factory);
+    const id = "10000000-0000-4000-8000-000000000010";
+    const threads = createThreads(agent.factory, "magpi-acp", [
+      {
+        agentId: "magpi-acp",
+        createdAt: "2026-09-15T12:00:00.000Z",
+        id,
+        name: "Previous Thread",
+        owner: "host",
+        sessionId: "previous-session",
+        status: "idle",
+        updatedAt: "2026-09-15T12:00:00.000Z",
+        workspace: "/workspace",
+      },
+    ]);
     await threads.openWorkspace("/workspace");
-    const entry: ThreadHistoryEntry = {
-      agentId: "magpi-acp",
-      sessionId: "previous-session",
-      title: "Previous Thread",
-      updatedAt: "2026-09-15T12:00:00.000Z",
-    };
-
-    await threads.reopen(entry);
-    await threads.reopen(entry);
+    await threads.select(id);
 
     expect(threads.snapshot().threads).toMatchObject([
       {

@@ -1336,6 +1336,105 @@ describe("React webview", () => {
     await unmount();
   });
 
+  test("pages shared Thread History, filters registered sessions and reopens a choice", async () => {
+    const { prototype } = HTMLDialogElement;
+    Object.defineProperty(prototype, "showModal", {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.setAttribute("open", "");
+      },
+    });
+    const unmount = await renderApp();
+    try {
+      const state = threadState("selected", []);
+      state.threads.threads.push({
+        agentId: "magpi-acp",
+        id: "selected",
+        indicator: "idle",
+        name: "Already open",
+        needsAttention: false,
+        sessionId: "current",
+        updatedAt: "2026-09-16",
+        workspace: "/workspace",
+      });
+      await sendHostMessage(state);
+      await sendHostMessage({
+        type: "showThreadHistory",
+        workspace: "/workspace",
+      });
+      const reply = async (value: unknown): Promise<void> => {
+        const { requestId } = testValue<{ requestId: number }>(
+          postMessage.mock.lastCall?.[0]
+        );
+        await sendHostMessage({
+          requestId,
+          type: "workflowResult",
+          value,
+        });
+      };
+      const cwd = "/workspace";
+      await reply({
+        entries: [
+          { cwd, sessionId: "current", title: "Already open" },
+          { cwd: "/other", sessionId: "other", title: "Another Workspace" },
+          { cwd, sessionId: "untitled" },
+          {
+            cwd,
+            meta: {
+              magPiAcp: { preview: "Fix the login cache", previewRole: "user" },
+            },
+            sessionId: "newest",
+            title: "Previous\n  Thread",
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        nextCursor: "more",
+      });
+      const buttons = document.querySelectorAll<HTMLButtonElement>(
+        "#history-dialog .history-results button"
+      );
+      expect([...buttons].map((button) => button.textContent)).toStrictEqual([
+        "Previous\n  ThreadnowYou: Fix the login cache",
+        "Untitled Thread",
+        "Load more",
+      ]);
+      act(() => {
+        buttons[2].click();
+      });
+      expect(postMessage.mock.lastCall?.[0]).toMatchObject({
+        action: "agentHistory",
+        fields: { cursor: "more", cwd },
+      });
+      await reply({
+        entries: [
+          { cwd, sessionId: "untitled" },
+          { cwd, sessionId: "older" },
+        ],
+        nextCursor: null,
+      });
+      expect(document.querySelector(".history-count")?.textContent).toBe(
+        "3 loaded"
+      );
+      act(() => {
+        buttons[0].click();
+      });
+      expect(postMessage.mock.lastCall?.[0]).toMatchObject({
+        action: "reopenThread",
+        fields: {
+          agentId: "magpi-acp",
+          cwd,
+          sessionId: "newest",
+          title: "Previous Thread",
+        },
+      });
+      await reply(null);
+      expect(document.querySelector("#history-dialog")).toBeNull();
+    } finally {
+      await unmount();
+      Reflect.deleteProperty(prototype, "showModal");
+    }
+  });
+
   test("selects an issue and branch in the shared Workspace picker", async () => {
     const { prototype } = HTMLDialogElement;
     Object.defineProperties(prototype, {
@@ -1376,7 +1475,7 @@ describe("React webview", () => {
         );
         await sendHostMessage({
           requestId: lookup.requestId,
-          type: "workspaceWorkflowResult",
+          type: "workflowResult",
           value,
         });
       };
@@ -2524,7 +2623,12 @@ describe("React webview", () => {
     const threadActionMenu = document.querySelector(
       '.workspace-menu[aria-label="Thread actions"]'
     );
-    const closeThread = firstThread.querySelector<HTMLButtonElement>(
+    expect(
+      firstThread.querySelector<HTMLButtonElement>(
+        '[aria-label="Close Thread"]'
+      )?.disabled
+    ).toBeTruthy();
+    const closeThread = errorThread.querySelector<HTMLButtonElement>(
       '[aria-label="Close Thread"]'
     );
     if (!closeThread) {
@@ -2545,7 +2649,7 @@ describe("React webview", () => {
       threadActionMenu,
     }).toStrictEqual({
       closeButtons: 2,
-      closeMessages: [[{ id: "current-thread", type: "removeThread" }]],
+      closeMessages: [[{ id: "error-thread", type: "removeThread" }]],
       contextPrevented: false,
       historyMessages: [[{ type: "threadHistory" }]],
       threadActionMenu: null,
@@ -4651,7 +4755,10 @@ describe("React webview", () => {
 
     expect(composerText(composer)).toBe("Unsent local draft\n\nTry this again");
     expect(document.activeElement).toBe(composer);
-    expect(postMessage).toHaveBeenCalledWith({ type: "draftsConsumed" });
+    expect(postMessage).toHaveBeenCalledWith({
+      threadId: "selected",
+      type: "draftsConsumed",
+    });
     await unmount();
   });
 
@@ -5254,7 +5361,9 @@ describe("React webview", () => {
       extraTextarea: document.querySelector("#interaction textarea") !== null,
       icon: document.querySelector(".interaction-heading .lucide"),
       inline:
-        document.querySelector("#chat .inline-interaction-question") !== null,
+        document.querySelector(
+          ".thread-elicitation .inline-interaction-question"
+        ) !== null,
       question: document.querySelector(".interaction-question")?.textContent,
       tooltips: [
         ...document.querySelectorAll<HTMLButtonElement>("#interaction button"),
@@ -5374,8 +5483,9 @@ describe("React webview", () => {
         (choice) => choice.textContent
       ),
       extraTextarea: document.querySelector("#interaction textarea") !== null,
-      question: document.querySelector("#chat .interaction-question")
-        ?.textContent,
+      question: document.querySelector(
+        ".thread-elicitation .interaction-question"
+      )?.textContent,
     }).toStrictEqual({
       choices: ["Typography", "Spacing", "Buttons"],
       extraTextarea: false,

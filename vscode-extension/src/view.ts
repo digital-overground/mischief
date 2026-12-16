@@ -11,7 +11,10 @@ import { copyIgnoredWorkspaceFiles } from "../../shared/projects/git";
 import { issueKickoffPrompt } from "../../shared/projects/workspace-kickoff";
 import type { WorkspaceIssue } from "../../shared/projects/workspace-kickoff";
 import { resolveAppearance } from "../../shared/theme/appearance";
-import { historyTime } from "../../shared/webview/thread/history-time";
+import {
+  historyBatchSize,
+  reopenThread,
+} from "../../shared/webview/thread/client";
 import { installTranscriptHighlighting } from "../../shared/webview/transcript/highlight";
 import { requestAgentInstall } from "./agents/install";
 import type { AgentService, AgentStatus } from "./agents/service";
@@ -33,7 +36,6 @@ import { setTodoExtensionEnabled, todoExtensionEnabled } from "./setup";
 import type { AgentTreeNavigationOptions } from "./threads/acp/models";
 import type { PromptImage } from "./threads/model";
 import type {
-  ThreadHistoryEntry,
   ThreadInteractionResponse,
   ThreadsChange,
   TranscriptItem,
@@ -201,38 +203,10 @@ const promptImages = (value: unknown): PromptImage[] => {
   });
 };
 
-interface ThreadHistoryQuickPickItem extends vscode.QuickPickItem {
-  entry: ThreadHistoryEntry;
-}
-
 interface BranchSummaryQuickPickItem extends vscode.QuickPickItem {
   custom?: true;
   summarize: boolean;
 }
-
-const loadWithQuickPick = async <Value>(
-  title: string,
-  placeholder: string,
-  load: () => Promise<Value>
-): Promise<Value | undefined> => {
-  const picker = vscode.window.createQuickPick();
-  picker.busy = true;
-  picker.placeholder = placeholder;
-  picker.title = title;
-  let cancelled = false;
-  const hidden = picker.onDidHide(() => {
-    cancelled = true;
-  });
-  picker.show();
-  try {
-    const value = await load();
-    return cancelled ? undefined : value;
-  } finally {
-    hidden.dispose();
-    picker.hide();
-    picker.dispose();
-  }
-};
 
 const interactionResponse = (
   value: unknown
@@ -800,8 +774,8 @@ export class MischiefView implements vscode.WebviewViewProvider {
         await this.handleProjectSetupMessage(data);
         return;
       }
-      if (data.type === "workspaceWorkflowLookup") {
-        await this.handleWorkspaceWorkflowLookup(data);
+      if (data.type === "workflowRequest") {
+        await this.handleWorkflowRequest(data);
         return;
       }
       if (await this.handleWorkspaceMessage(data)) {
@@ -902,7 +876,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
       return true;
     }
     if (data.type === "threadHistory") {
-      await this.showThreadHistory();
+      this.showThreadHistory();
       return true;
     }
     if (data.type === "setupContinue") {
@@ -966,7 +940,72 @@ export class MischiefView implements vscode.WebviewViewProvider {
     return true;
   }
 
-  private async handleWorkspaceWorkflowLookup(
+  private showThreadHistory(): void {
+    const { workspace } = this.threads.snapshot();
+    const webview = this.view?.webview;
+    const send = webview?.postMessage.bind(webview);
+    if (isNonEmpty(workspace)) {
+      void send?.({
+        type: "showThreadHistory",
+        workspace,
+      } satisfies HostToWebviewMessage);
+    }
+  }
+
+  private async threadHistory(
+    action: "agentHistory" | "reopenThread",
+    fields: unknown
+  ): Promise<unknown> {
+    if (
+      !isRecord(fields) ||
+      !isAgentId(fields.agentId) ||
+      typeof fields.cwd !== "string" ||
+      fields.cwd !== this.threads.snapshot().workspace
+    ) {
+      throw new Error("Invalid Thread History Workspace or Agent");
+    }
+    const { agentId, cwd, cursor, sessionId, title } = fields;
+    const host = this.settingsHost;
+    if (!host) {
+      throw new Error("Mischief Host is unavailable");
+    }
+    if (action === "agentHistory") {
+      if (cursor !== undefined && typeof cursor !== "string") {
+        throw new Error("Invalid Thread History cursor");
+      }
+      return await host.request(action, {
+        agentId,
+        cursor,
+        cwd,
+        pageSize: historyBatchSize,
+        paged: true,
+      });
+    }
+    if (
+      typeof sessionId !== "string" ||
+      sessionId.length === 0 ||
+      typeof title !== "string" ||
+      title.length > 200 ||
+      !title.trim() ||
+      /[\r\n]/u.test(title)
+    ) {
+      throw new Error("Invalid Thread History entry");
+    }
+    const { id, warning } = await reopenThread(
+      { agentId, cwd, sessionId, title },
+      this.threads.snapshot().threads,
+      host.request.bind(host)
+    );
+    if (this.threads.snapshot().workspace === cwd) {
+      await this.threads.select(id);
+    }
+    if (warning !== undefined) {
+      void vscode.window.showErrorMessage(warning);
+    }
+    return null;
+  }
+
+  private async handleWorkflowRequest(
     data: Record<string, unknown>
   ): Promise<void> {
     const { action, fields, requestId } = data;
@@ -979,10 +1018,14 @@ export class MischiefView implements vscode.WebviewViewProvider {
       void send?.({
         ...result,
         requestId,
-        type: "workspaceWorkflowResult",
+        type: "workflowResult",
       } satisfies HostToWebviewMessage);
     };
     try {
+      if (action === "agentHistory" || action === "reopenThread") {
+        reply({ value: await this.threadHistory(action, fields) });
+        return;
+      }
       if (
         (action !== "projectIssueRepository" &&
           action !== "projectIssues" &&
@@ -1223,7 +1266,9 @@ export class MischiefView implements vscode.WebviewViewProvider {
       return;
     }
     if (data.type === "draftsConsumed") {
-      this.threads.consumeDrafts();
+      if (data.threadId === null || typeof data.threadId === "string") {
+        this.threads.consumeDrafts(data.threadId);
+      }
       return;
     }
     if (data.type === "authenticate") {
@@ -1287,49 +1332,6 @@ export class MischiefView implements vscode.WebviewViewProvider {
       }
     }
     return options;
-  }
-
-  private async showThreadHistory(): Promise<void> {
-    const agentId = await this.pickAgent();
-    if (agentId === undefined) {
-      return;
-    }
-    const entries = await loadWithQuickPick(
-      "Thread History",
-      "Loading previous Threads…",
-      async () => await this.threads.history(agentId)
-    );
-    if (!entries) {
-      return;
-    }
-    if (!entries.length) {
-      await vscode.window.showInformationMessage(
-        "No previous Threads in this Workspace."
-      );
-      return;
-    }
-    const selected =
-      await vscode.window.showQuickPick<ThreadHistoryQuickPickItem>(
-        entries.map((entry) => ({
-          entry,
-          label: entry.title,
-          ...(isNonEmpty(entry.updatedAt)
-            ? { description: historyTime(entry.updatedAt) }
-            : {}),
-          ...(isNonEmpty(entry.preview) && entry.previewRole
-            ? {
-                detail: `${entry.previewRole === "user" ? "You" : "Agent"}: ${entry.preview}`,
-              }
-            : {}),
-        })),
-        {
-          placeHolder: "Select a Thread to reopen",
-          title: "Thread History",
-        }
-      );
-    if (selected) {
-      await this.threads.reopen(selected.entry);
-    }
   }
 
   private async continueSetup(selected: string[]): Promise<void> {

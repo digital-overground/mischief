@@ -82,8 +82,9 @@ export type HostToWebviewMessage =
       agents: AgentStatus[];
     }
   | { type: "agents"; agents: AgentStatus[] }
+  | { type: "showThreadHistory"; workspace: string }
   | { type: "showWorkspaceWorkflow"; action: ProjectAction }
-  | ({ type: "workspaceWorkflowResult"; requestId: number } & (
+  | ({ type: "workflowResult"; requestId: number } & (
       | { value: unknown }
       | { error: string }
     ))
@@ -138,9 +139,9 @@ export type WebviewToHostMessage =
         | "clearSteering"
         | "retry"
         | "loadOlder"
-        | "draftsConsumed"
         | "authenticate";
     }
+  | { type: "draftsConsumed"; threadId: string | null }
   | { type: "prompt"; text: string; images: PromptImage[] }
   | { type: "setupContinue"; selected: string[] }
   | { type: "setAssignWorkspaceColors"; value: boolean }
@@ -155,7 +156,7 @@ export type WebviewToHostMessage =
     }
   | { type: "dismissProjectSetup"; project: string }
   | {
-      type: "workspaceWorkflowLookup";
+      type: "workflowRequest";
       action: string;
       fields: Record<string, unknown>;
       requestId: number;

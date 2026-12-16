@@ -25,7 +25,10 @@ export const Composer = memo((props: ComposerProps): React.JSX.Element => (
       postMessage({ type: "cancel" });
     }}
     onDraftsConsumed={() => {
-      postMessage({ type: "draftsConsumed" });
+      postMessage({
+        threadId: props.selected?.id ?? null,
+        type: "draftsConsumed",
+      });
     }}
     onPrompt={(text, images) => {
       postMessage({ images, text, type: "prompt" });

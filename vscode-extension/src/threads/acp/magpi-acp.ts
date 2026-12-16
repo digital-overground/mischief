@@ -1,6 +1,5 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 
-import { magpiSessionPreview } from "../../../../shared/acp/magpi-session-preview";
 import { isRecord } from "../../present";
 import type { AcpExtension } from "./models";
 
@@ -23,7 +22,6 @@ export const magpiAcpExtension: AcpExtension = {
     meta?.[BRANCH_SUMMARY_CAPABILITY] === true
       ? "branchSummary"
       : undefined,
-  sessionPreview: magpiSessionPreview,
   visibleMessageText: (sessionUpdate, text) =>
     sessionUpdate === "user_message_chunk"
       ? (text.split("\n[Embedded Context] ", 1)[0] ?? "")

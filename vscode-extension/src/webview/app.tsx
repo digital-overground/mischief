@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { ProjectWorkflows } from "../../../shared/webview/project-workflows";
 import type { ProjectAction } from "../../../shared/webview/project-workflows";
+import { ThreadHistoryDialog } from "../../../shared/webview/thread/history-dialog";
 import { postMessage } from "./bridge";
 import { ButtonTooltip } from "./button-tooltip";
 import { NavigatorPane } from "./navigator-pane";
@@ -26,7 +27,7 @@ const workflowLookups = new Map<
 >();
 let workflowRequestId = 0;
 
-const requestWorkspaceLookup = async <T,>(
+const requestWorkflow = async <T,>(
   action: string,
   fields: Record<string, unknown>
 ): Promise<T> => {
@@ -35,14 +36,14 @@ const requestWorkspaceLookup = async <T,>(
   // oxlint-disable-next-line promise/avoid-new -- correlate the response sent by the extension.
   const result = await new Promise<unknown>((resolve, reject) => {
     workflowLookups.set(requestId, { reject, resolve });
-    postMessage({ action, fields, requestId, type: "workspaceWorkflowLookup" });
+    postMessage({ action, fields, requestId, type: "workflowRequest" });
   });
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- callers specify the contract of this correlated request.
   return result as T;
 };
 
-const finishWorkspaceLookup = (
-  result: Extract<HostToWebviewMessage, { type: "workspaceWorkflowResult" }>
+const finishWorkflow = (
+  result: Extract<HostToWebviewMessage, { type: "workflowResult" }>
 ): void => {
   const pending = workflowLookups.get(result.requestId);
   workflowLookups.delete(result.requestId);
@@ -57,6 +58,7 @@ export const App = (): React.JSX.Element => {
   const [snapshot, setSnapshot] = useState(initialState);
   const [workspaceWorkflow, setWorkspaceWorkflow] =
     useState<ProjectAction | null>(null);
+  const [historyWorkspace, setHistoryWorkspace] = useState<string | null>(null);
   const [contextItems, setContextItems] = useState<string[]>([]);
   const [hostConnection, setHostConnection] = useState<{
     message?: string;
@@ -75,10 +77,12 @@ export const App = (): React.JSX.Element => {
 
   useEffect(() => {
     const receive = (event: MessageEvent<HostToWebviewMessage>): void => {
-      if (event.data.type === "showWorkspaceWorkflow") {
+      if (event.data.type === "showThreadHistory") {
+        setHistoryWorkspace(event.data.workspace);
+      } else if (event.data.type === "showWorkspaceWorkflow") {
         setWorkspaceWorkflow(event.data.action);
-      } else if (event.data.type === "workspaceWorkflowResult") {
-        finishWorkspaceLookup(event.data);
+      } else if (event.data.type === "workflowResult") {
+        finishWorkflow(event.data);
       } else if (event.data.type === "hostConnection") {
         setHostConnection({
           ...(event.data.message === undefined
@@ -148,7 +152,7 @@ export const App = (): React.JSX.Element => {
     return () => {
       window.removeEventListener("message", receive);
       for (const pending of workflowLookups.values()) {
-        pending.reject(new Error("Workspace picker closed"));
+        pending.reject(new Error("Workflow closed"));
       }
       workflowLookups.clear();
     };
@@ -202,11 +206,22 @@ export const App = (): React.JSX.Element => {
       </main>
       <SettingsDialog icons={snapshot.agentIcons} />
       <ProjectSetupDialog />
+      <ThreadHistoryDialog
+        workspace={historyWorkspace}
+        threads={snapshot.threads.threads}
+        request={requestWorkflow}
+        onClose={() => {
+          setHistoryWorkspace(null);
+        }}
+        onReopen={async (entry) => {
+          await requestWorkflow("reopenThread", { ...entry });
+        }}
+      />
       {workspaceWorkflow ? (
         <ProjectWorkflows
           key={`${workspaceWorkflow.type}:${workspaceWorkflow.project}`}
           action={workspaceWorkflow}
-          request={requestWorkspaceLookup}
+          request={requestWorkflow}
           onClose={() => {
             setWorkspaceWorkflow(null);
           }}

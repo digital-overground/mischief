@@ -1,7 +1,5 @@
 /* oxlint-disable unicorn/require-post-message-target-origin, promise/prefer-await-to-callbacks, promise/prefer-await-to-then, eslint/no-nested-ternary, eslint/no-negated-condition, unicorn/no-negated-condition, eslint/prefer-destructuring -- WebKit uses a one-argument bridge; React event handlers deliberately start correlated Host requests. */
 import type {
-  CreateElicitationRequest,
-  RequestPermissionRequest,
   SessionConfigOption,
   SessionUpdate,
 } from "@agentclientprotocol/sdk";
@@ -9,11 +7,7 @@ import MarkdownIt from "markdown-it";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 
-import {
-  elicitationInteraction,
-  permissionInteraction,
-} from "../../shared/acp/interactions";
-import { magpiSessionPreview } from "../../shared/acp/magpi-session-preview";
+import { ThreadInteractions } from "../../shared/acp/interactions";
 import {
   reduceTranscriptUpdate,
   translateTranscriptUpdate,
@@ -40,17 +34,21 @@ import { ProjectWorkflows } from "../../shared/webview/project-workflows";
 import type { ProjectAction } from "../../shared/webview/project-workflows";
 import { SettingsPanel } from "../../shared/webview/settings";
 import type { SettingsAction } from "../../shared/webview/settings";
+import {
+  ThreadInbox,
+  reconcileSelection,
+  reopenThread,
+  threadSummary,
+  workspaceSelection,
+  workspaceThreads,
+} from "../../shared/webview/thread/client";
 import { Composer as SharedComposer } from "../../shared/webview/thread/composer";
 import type { ComposerCommand } from "../../shared/webview/thread/composer";
 import { Conversation } from "../../shared/webview/thread/conversation";
 import { ComposerFooterRow } from "../../shared/webview/thread/footer-row";
 import { ThreadHeader } from "../../shared/webview/thread/header";
 import { HistoryControl } from "../../shared/webview/thread/history-control";
-import { historyTime } from "../../shared/webview/thread/history-time";
-import {
-  Interaction,
-  InteractionQuestion,
-} from "../../shared/webview/thread/interaction";
+import { ThreadHistoryDialog } from "../../shared/webview/thread/history-dialog";
 import { NavigatorPane } from "../../shared/webview/thread/navigator-pane";
 import type {
   NavigatorAction,
@@ -58,6 +56,8 @@ import type {
 } from "../../shared/webview/thread/navigator-pane";
 import { SkillPickerControl } from "../../shared/webview/thread/skill-picker-control";
 import { SplitView } from "../../shared/webview/thread/split-view";
+import { ThreadTurnControls } from "../../shared/webview/thread/turn-controls";
+import type { TurnAction } from "../../shared/webview/thread/turn-controls";
 import type {
   ThreadInteraction,
   ThreadInteractionResponse,
@@ -74,6 +74,7 @@ interface Thread {
   agentId?: AgentId;
   configOptions?: SessionConfigOption[] | null;
   commands?: ComposerCommand[];
+  createdAt?: string;
   error?: string;
   id: string;
   name: string;
@@ -89,13 +90,6 @@ interface Thread {
     treeNavigation: boolean;
     branchSummary: boolean;
   };
-}
-interface HistoryEntry {
-  cwd: string;
-  meta?: unknown;
-  sessionId: string;
-  title?: string;
-  updatedAt?: string;
 }
 interface Workspace {
   name: string;
@@ -206,6 +200,7 @@ const isThread = (value: unknown): value is Thread =>
   typeof value.id === "string" &&
   typeof value.name === "string" &&
   typeof value.status === "string" &&
+  (value.createdAt === undefined || typeof value.createdAt === "string") &&
   typeof value.updatedAt === "string" &&
   (value.sessionId === undefined || typeof value.sessionId === "string");
 interface AgentStatus {
@@ -221,38 +216,6 @@ const isAgentStatuses = (value: unknown): value is AgentStatus[] =>
       isAgentId(entry.agentId) &&
       (entry.version === undefined || typeof entry.version === "string")
   );
-const isHistoryEntry = (value: unknown): value is HistoryEntry =>
-  isRecord(value) &&
-  typeof value.cwd === "string" &&
-  typeof value.sessionId === "string" &&
-  (value.title === undefined || typeof value.title === "string") &&
-  (value.updatedAt === undefined || typeof value.updatedAt === "string");
-const historyBatchSize = 10;
-const historyPage = (
-  value: unknown
-): {
-  entries: HistoryEntry[];
-  nextCursor: string | null;
-} => {
-  // Older Hosts return the full array and ignore the pagination flag.
-  const page = Array.isArray(value)
-    ? { entries: value, nextCursor: null }
-    : value;
-  if (
-    !isRecord(page) ||
-    !Array.isArray(page.entries) ||
-    !page.entries.every(isHistoryEntry) ||
-    (page.nextCursor !== null &&
-      (typeof page.nextCursor !== "string" || page.nextCursor.length === 0))
-  ) {
-    throw new Error("Mischief Host returned invalid Thread History");
-  }
-  return { entries: page.entries, nextCursor: page.nextCursor };
-};
-const historyTitle = (entry: HistoryEntry): string => {
-  const title = entry.title?.trim() ?? "";
-  return title.length > 0 ? title : "Untitled Thread";
-};
 const isWorkspace = (value: unknown): value is Workspace =>
   isRecord(value) &&
   typeof value.path === "string" &&
@@ -346,39 +309,6 @@ const ThreadConfig = ({
     />
   ));
 
-const respondToInteraction = async (
-  threadId: string,
-  interactionId: string,
-  kind: ThreadInteraction["kind"],
-  response: ThreadInteractionResponse
-): Promise<void> => {
-  // oxlint-disable-next-line unicorn/prefer-ternary -- each ACP interaction uses a different Host command and response envelope.
-  if (kind === "permission") {
-    await request("acpRespondPermission", {
-      interactionId,
-      response:
-        response.action === "select"
-          ? {
-              outcome: {
-                optionId: response.optionId,
-                outcome: "selected",
-              },
-            }
-          : { outcome: { outcome: "cancelled" } },
-      threadId,
-    });
-  } else {
-    await request("acpRespondElicitation", {
-      interactionId,
-      response:
-        response.action === "accept"
-          ? { action: "accept", content: response.values }
-          : { action: "cancel" },
-      threadId,
-    });
-  }
-};
-
 const Composer = ({
   agentId,
   configOptions,
@@ -392,6 +322,7 @@ const Composer = ({
   running,
   threadId,
   onDraftsConsumed,
+  onRespond,
   onError,
   onJumpMessage,
   onRequestContextItems,
@@ -408,6 +339,7 @@ const Composer = ({
   historyItems: RenderedTranscriptItem[];
   interaction?: ThreadInteraction;
   onDraftsConsumed: () => void;
+  onRespond: (id: string, response: ThreadInteractionResponse) => Promise<void>;
   onError: (message: string) => void;
   onJumpMessage: (id: string) => void;
   onRequestContextItems: () => void;
@@ -433,9 +365,7 @@ const Composer = ({
     onPrompt={async (text, images) =>
       await request("threadPrompt", { images, text, threadId })
     }
-    onRespond={async (id, response) => {
-      await respondToInteraction(threadId, id, "elicitation", response);
-    }}
+    onRespond={onRespond}
     onRequestContextItems={onRequestContextItems}
     renderFooter={({ onSelectSkill, onSend, sending }) => (
       <ComposerFooterRow
@@ -689,19 +619,6 @@ const App = (): React.JSX.Element => {
     prompt: string;
   } | null>(null);
   const [historyWorkspace, setHistoryWorkspace] = useState<string | null>(null);
-  const [historyAgent, setHistoryAgent] = useState<AgentId>("magpi-acp");
-  const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([]);
-  const [historyLimit, setHistoryLimit] = useState(historyBatchSize);
-  const cachedHistory = useRef<{
-    agent: AgentId;
-    workspace: string;
-    entries: HistoryEntry[];
-  } | null>(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyHasMore, setHistoryHasMore] = useState(false);
-  const [historyError, setHistoryError] = useState("");
-  const nextHistoryPage = useRef<(() => void) | null>(null);
-  const historyDialog = useRef<HTMLDialogElement>(null);
   const [hostThreads, setHostThreads] = useState<Thread[]>([]);
   const [contextItems, setContextItems] = useState<string[]>([]);
   const [copyNotice, setCopyNotice] = useState(0);
@@ -738,13 +655,10 @@ const App = (): React.JSX.Element => {
       container.scrollTop = container.scrollHeight;
     }
   }, [transcript, visibleCount]);
-  const [interactions, setInteractions] = useState<
-    Record<string, ThreadInteraction>
-  >({});
-  const [drafts, setDrafts] = useState<Record<string, string[]>>({});
-  const [queues, setQueues] = useState<
-    Record<string, { id: string; text: string }[]>
-  >({});
+  const [interactions] = useState(() => new ThreadInteractions());
+  const threadSnapshot = useRef<Thread[]>([]);
+  const [inbox] = useState(() => new ThreadInbox());
+  const [, setInboxRevision] = useState(0);
   const [notice, setNotice] = useState("");
   const [diff, setDiff] = useState<DiffPreview | null>(null);
   const selectedRef = useRef<string | null>(null);
@@ -790,7 +704,17 @@ const App = (): React.JSX.Element => {
           pending.clear();
         }
       } else if (isHostThreads(message)) {
+        const previous = threadSnapshot.current;
+        threadSnapshot.current = message.threads;
         setHostThreads(message.threads);
+        setSelected(
+          (current) =>
+            reconcileSelection(
+              current ?? undefined,
+              previous.find((thread) => thread.id === current),
+              message.threads
+            ) ?? null
+        );
       } else if (isRecord(message) && message.type === "result") {
         const requestId = message.requestId;
         if (typeof requestId === "string") {
@@ -812,106 +736,27 @@ const App = (): React.JSX.Element => {
           loadedEvents.current.push(event);
           setTranscript((current) => appendTranscript(current, event));
         }
-      } else if (
-        isRecord(message) &&
-        (message.type === "acpPermission" ||
-          message.type === "acpElicitation") &&
-        typeof message.threadId === "string" &&
-        typeof message.interactionId === "string" &&
-        isRecord(message.request)
-      ) {
-        const threadId = message.threadId;
+      } else if (isRecord(message)) {
         try {
-          const interaction =
-            message.type === "acpPermission"
-              ? permissionInteraction(
-                  message.interactionId,
-                  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Host forwards the validated ACP SDK request.
-                  message.request as RequestPermissionRequest
-                )
-              : elicitationInteraction(
-                  message.interactionId,
-                  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Host forwards the validated ACP SDK request.
-                  message.request as Extract<
-                    CreateElicitationRequest,
-                    { mode: "form" }
-                  >
-                );
-          setInteractions((current) => ({
-            ...current,
-            [threadId]: interaction,
-          }));
+          const refresh = (): void => {
+            setInboxRevision((value) => value + 1);
+          };
+          const pendingThread = interactions.receive(
+            message,
+            threadSnapshot.current,
+            refresh
+          );
+          if (inbox.receive(message, "macos") || pendingThread !== undefined) {
+            refresh();
+          } else if (
+            message.type === "error" &&
+            typeof message.message === "string"
+          ) {
+            setNotice(message.message);
+          }
         } catch (error) {
           setNotice(error instanceof Error ? error.message : String(error));
         }
-      } else if (
-        isRecord(message) &&
-        message.type === "acpInteractionResolved" &&
-        typeof message.interactionId === "string"
-      ) {
-        setInteractions((current) =>
-          Object.fromEntries(
-            Object.entries(current).filter(
-              ([, interaction]) => interaction.id !== message.interactionId
-            )
-          )
-        );
-      } else if (
-        isRecord(message) &&
-        (message.type === "threadPromptComplete" ||
-          message.type === "threadPromptError") &&
-        typeof message.threadId === "string"
-      ) {
-        const threadId = message.threadId;
-        setInteractions((current) => {
-          const { [threadId]: _removed, ...next } = current;
-          return next;
-        });
-      } else if (isRecord(message) && message.type === "threadQueuesReset") {
-        setQueues({});
-      } else if (
-        isRecord(message) &&
-        message.type === "threadQueue" &&
-        typeof message.threadId === "string" &&
-        Array.isArray(message.prompts)
-      ) {
-        const { threadId } = message;
-        const prompts: unknown[] = message.prompts;
-        const queued = prompts.flatMap((prompt) =>
-          isRecord(prompt) &&
-          typeof prompt.id === "string" &&
-          typeof prompt.text === "string" &&
-          typeof prompt.position === "number" &&
-          prompt.position > 1
-            ? [{ id: prompt.id, text: prompt.text }]
-            : []
-        );
-        setQueues((current) => ({ ...current, [threadId]: queued }));
-      } else if (
-        isRecord(message) &&
-        message.type === "threadQueueCleared" &&
-        typeof message.threadId === "string" &&
-        (message.client === undefined || message.client === "macos") &&
-        Array.isArray(message.drafts) &&
-        message.drafts.every((draft) => typeof draft === "string")
-      ) {
-        const threadId = message.threadId;
-        const returned = message.drafts.filter(
-          (draft): draft is string => typeof draft === "string"
-        );
-        setDrafts((current) => ({
-          ...current,
-          [threadId]: [...(current[threadId] ?? []), ...returned],
-        }));
-        setNotice(
-          `Stopped. ${returned.length} queued prompt(s) were returned.`
-        );
-      } else if (
-        isRecord(message) &&
-        message.type === "error" &&
-        typeof message.message === "string"
-      ) {
-        setNotice(message.message);
       }
     };
     if (window.pendingLibrary !== undefined) {
@@ -936,10 +781,9 @@ const App = (): React.JSX.Element => {
         .map((workspace) => ({
           ...workspace,
           projectRoot: workspace.projectRoot ?? null,
-          threads: hostThreads
-            .filter((thread) => thread.workspace === workspace.path)
-            .map((thread) => ({ ...thread, owner: "host" as const }))
-            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+          threads: workspaceThreads(hostThreads, workspace.path).map(
+            (thread) => ({ ...thread, owner: "host" as const })
+          ),
         })),
     [hostThreads, workspaceFacts]
   );
@@ -1051,10 +895,7 @@ const App = (): React.JSX.Element => {
     })
       .then((thread) => {
         if (pendingIssuePrompt?.workspace === workspace) {
-          setDrafts((current) => ({
-            ...current,
-            [thread.id]: [pendingIssuePrompt.prompt],
-          }));
+          inbox.stage(thread.id, pendingIssuePrompt.prompt);
           setPendingIssuePrompt(null);
         }
         setSelected(thread.id);
@@ -1101,107 +942,12 @@ const App = (): React.JSX.Element => {
       cancelled = true;
     };
   }, [newThreadWorkspace]);
-  useEffect(() => {
-    const dialog = historyDialog.current;
-    if (historyWorkspace === null || dialog === null) {
-      return;
-    }
-    dialog.showModal();
-    dialog.querySelector("h2")?.focus();
-  }, [historyWorkspace]);
-  useEffect(() => {
-    const cached = cachedHistory.current;
-    setHistoryEntries(
-      cached?.workspace === historyWorkspace && cached.agent === historyAgent
-        ? cached.entries
-        : []
-    );
-    setHistoryLimit(historyBatchSize);
-    setHistoryError("");
-    setHistoryHasMore(false);
-    setHistoryLoading(false);
-    let cancelled = false;
-    let loading = false;
-    const load = async (cursor?: string): Promise<void> => {
-      if (loading || cancelled || historyWorkspace === null) {
-        return;
-      }
-      loading = true;
-      setHistoryLoading(true);
-      setHistoryError("");
-      try {
-        const page = historyPage(
-          await request<unknown>("agentHistory", {
-            agentId: historyAgent,
-            cwd: historyWorkspace,
-            pageSize: historyBatchSize,
-            paged: true,
-            ...(cursor === undefined ? {} : { cursor }),
-          })
-        );
-        if (cancelled) {
-          return;
-        }
-        const entries = page.entries
-          .filter((entry) => entry.cwd === historyWorkspace)
-          .toSorted((a, b) =>
-            (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")
-          );
-        if (cursor === undefined) {
-          cachedHistory.current = {
-            agent: historyAgent,
-            entries,
-            workspace: historyWorkspace,
-          };
-          setHistoryEntries(entries);
-        } else {
-          setHistoryEntries((current) => [
-            ...new Map(
-              [...current, ...entries].map((entry) => [entry.sessionId, entry])
-            ).values(),
-          ]);
-        }
-        const next = page.nextCursor;
-        nextHistoryPage.current =
-          next === null
-            ? null
-            : () => {
-                void load(next);
-              };
-        setHistoryHasMore(next !== null);
-      } catch (error) {
-        if (!cancelled) {
-          nextHistoryPage.current = () => {
-            void load(cursor);
-          };
-          setHistoryHasMore(true);
-          setHistoryError(
-            error instanceof Error ? error.message : String(error)
-          );
-        }
-      } finally {
-        loading = false;
-        if (!cancelled) {
-          setHistoryLoading(false);
-        }
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-      nextHistoryPage.current = null;
-    };
-  }, [historyWorkspace, historyAgent]);
   const closeThread = (thread: Thread): void => {
-    void request("threadRemove", { threadId: thread.id })
-      .then(() => {
-        if (selectedRef.current === thread.id) {
-          setSelected(null);
-        }
-      })
-      .catch((error: unknown) => {
+    void request("threadRemove", { threadId: thread.id }).catch(
+      (error: unknown) => {
         setNotice(error instanceof Error ? error.message : String(error));
-      });
+      }
+    );
   };
   const transcriptAction = (action: TranscriptAction): void => {
     if (!selectedWorkspace || !selectedThread) {
@@ -1250,33 +996,12 @@ const App = (): React.JSX.Element => {
       .filter(({ projectRoot }) => projectRoot !== undefined)
       .map(({ path }) => path)
   );
-  const navigatorThreads: NavigatorThread[] = hostThreads.flatMap((thread) =>
-    thread.workspace !== undefined
-      ? [
-          {
-            agentId: thread.agentId,
-            closeDisabled:
-              thread.status === "running" || thread.status === "waiting",
-            id: thread.id,
-            indicator:
-              thread.status === "running"
-                ? ("active" as const)
-                : thread.status === "waiting" || thread.status === "error"
-                  ? thread.status
-                  : thread.unread
-                    ? ("completed" as const)
-                    : ("idle" as const),
-            name: thread.name,
-            needsAttention:
-              thread.unread ||
-              thread.status === "waiting" ||
-              thread.status === "error",
-            updatedAt: thread.updatedAt,
-            workspace: thread.workspace,
-          },
-        ]
-      : []
-  );
+  const navigatorThreads: NavigatorThread[] = hostThreads.flatMap((thread) => {
+    if (thread.workspace === undefined) {
+      return [];
+    }
+    return [threadSummary(thread, thread.workspace)];
+  });
   const openDiscovered = (path: string, threadId?: string): void => {
     void request("workspaceActivateDiscovered", { path })
       .then(() => {
@@ -1312,10 +1037,7 @@ const App = (): React.JSX.Element => {
     } else if (action.type === "closeWorkspace") {
       send("deactivateWorkspace", { path: action.path });
     } else if (action.type === "focusWorkspace") {
-      setSelected(
-        workspaces.find((workspace) => workspace.path === action.path)
-          ?.threads[0]?.id ?? null
-      );
+      setSelected(workspaceSelection(hostThreads, action.path)?.id ?? null);
     } else if (action.type === "openWorkspace") {
       const { path } = action;
       if (gitPaths.has(path) && !activePaths.has(path)) {
@@ -1354,29 +1076,54 @@ const App = (): React.JSX.Element => {
     currentWorkspaceRecord?.path,
     true
   );
-  const interaction = selected === null ? undefined : interactions[selected];
+  const activePrompt =
+    selected === null ? undefined : interactions.get(selected);
+  const interaction = activePrompt?.interaction;
+  const respond = async (
+    id: string,
+    answer: ThreadInteractionResponse
+  ): Promise<void> => {
+    if (
+      !activePrompt ||
+      activePrompt.interaction.id !== id ||
+      selected === null ||
+      interactions.get(selected) !== activePrompt ||
+      !selectedThread
+    ) {
+      return;
+    }
+    const { action, response } = activePrompt.reply(answer);
+    await request(action, {
+      interactionId: id,
+      response,
+      threadId: selectedThread.id,
+    });
+  };
+  const turnAction = async (action: TurnAction): Promise<void> => {
+    if (!selectedThread) {
+      return;
+    }
+    const threadId = selectedThread.id;
+    if (action.type === "respond") {
+      await respond(action.id, action.response);
+    } else if (action.type === "cancel") {
+      await request("threadCancel", { threadId });
+    } else {
+      await request("threadSteer", {
+        operation:
+          action.type === "clearSteering"
+            ? "clear"
+            : action.type === "removeSteering"
+              ? "remove"
+              : "send",
+        promptId: "id" in action ? action.id : undefined,
+        threadId,
+      });
+    }
+  };
   const running =
     selectedThread?.status === "running" ||
     selectedThread?.status === "waiting";
-  const availableHistory = historyEntries.filter(
-    (entry) =>
-      !hostThreads.some(
-        (thread) =>
-          thread.workspace === historyWorkspace &&
-          thread.agentId === historyAgent &&
-          thread.sessionId === entry.sessionId
-      )
-  );
-  const visibleHistory = availableHistory.slice(0, historyLimit);
-  const hasBufferedHistory = visibleHistory.length < availableHistory.length;
-  const showMoreHistory = (): void => {
-    if (hasBufferedHistory) {
-      setHistoryLimit(visibleHistory.length + historyBatchSize);
-    } else if (!historyLoading && nextHistoryPage.current !== null) {
-      setHistoryLimit(visibleHistory.length + historyBatchSize);
-      nextHistoryPage.current();
-    }
-  };
   const workspaceActions = (
     <div className="workspace-actions">
       <button
@@ -1440,118 +1187,109 @@ const App = (): React.JSX.Element => {
             {selectedThread && selectedWorkspace ? (
               selectedThread.owner === "host" ? (
                 <section className="mac-thread" id="thread">
-                  <ThreadHeader
-                    agent={
-                      <span className="thread-agent">
-                        {selectedThread.agentId !== undefined
-                          ? agentConfig[selectedThread.agentId].name
-                          : "Agent"}
-                      </span>
-                    }
-                    closeDisabled={running}
-                    closeDisabledReason={
-                      running ? "Stop the Thread before closing it" : undefined
-                    }
-                    name={selectedThread.name}
-                    onClose={() => {
-                      closeThread(selectedThread);
+                  <ThreadTurnControls
+                    interaction={interaction}
+                    steering={inbox.queued(selectedThread.id)}
+                    onAction={(action) => {
+                      void turnAction(action).catch((error: unknown) => {
+                        setNotice(
+                          error instanceof Error ? error.message : String(error)
+                        );
+                      });
                     }}
-                    onRename={() => {
-                      // oxlint-disable-next-line eslint/no-alert -- WebKit delegates prompt to a native Rename sheet, like VS Code's input box.
-                      const name = window.prompt(
-                        "Rename Thread",
-                        selectedThread.name
-                      );
-                      if (name !== null) {
-                        void request("threadRename", {
-                          name,
-                          threadId: selectedThread.id,
-                        }).catch((error: unknown) => {
-                          setNotice(
-                            error instanceof Error
-                              ? error.message
-                              : String(error)
-                          );
-                        });
-                      }
-                    }}
-                  />
-                  <Conversation
-                    className="mac-transcript"
-                    hasOlder={transcriptRestore.current?.hasOlder === true}
-                    onAction={transcriptAction}
-                    onCopied={() => {
-                      setCopyNotice((count) => count + 1);
-                    }}
-                    onJumpLatest={() => {
-                      prepend.current = null;
-                      stickToBottom.current = true;
-                    }}
-                    onLoadOlder={() => {
-                      const container = scroll.current;
-                      if (container) {
-                        prepend.current = {
-                          height: container.scrollHeight,
-                          top: container.scrollTop,
-                        };
-                        stickToBottom.current = false;
-                      }
-                      void loadOlder();
-                    }}
-                    onScroll={(container, nearLatest) => {
-                      stickToBottom.current = nearLatest;
-                      if (
-                        container.scrollTop < 100 &&
-                        prepend.current === null &&
-                        (transcriptRestore.current?.hasOlder === true ||
-                          visibleCount < transcript.length)
-                      ) {
-                        prepend.current = {
-                          height: container.scrollHeight,
-                          top: container.scrollTop,
-                        };
-                        stickToBottom.current = false;
-                        if (transcriptRestore.current?.hasOlder === true) {
-                          void loadOlder();
-                        } else {
-                          setVisibleCount((count) => count + 100);
+                    composer={
+                      <Composer
+                        agentId={selectedThread.agentId}
+                        configOptions={selectedThread.configOptions ?? []}
+                        commands={selectedThread.commands ?? []}
+                        contextItems={contextItems}
+                        copyNotice={copyNotice}
+                        drafts={inbox.staged(selectedThread.id)}
+                        forkSupported={
+                          selectedThread.operations?.forkMessage === true
                         }
-                      }
-                    }}
-                    onSetupOptionChange={() => {
-                      setNotice("");
-                    }}
-                    processing={selectedThread.status === "running"}
-                    scrollRef={scroll}
-                    selected={{
-                      forkSupported:
-                        selectedThread.operations?.forkMessage === true,
-                      id: selectedThread.id,
-                      items: transcript,
-                      status: selectedThread.status,
-                    }}
-                    selectedSetupOptions={[]}
-                    visibleCount={visibleCount}
-                    writeClipboard={async (text) => {
-                      if (
-                        (await request<unknown>("copyTranscriptText", {
-                          text,
-                        })) !== true
-                      ) {
-                        throw new Error("Clipboard write not confirmed");
-                      }
-                    }}
+                        historyItems={transcript}
+                        interaction={interaction}
+                        key={selectedThread.id}
+                        onDraftsConsumed={() => {
+                          if (inbox.consume(selectedThread.id)) {
+                            setInboxRevision((value) => value + 1);
+                          }
+                        }}
+                        onRespond={respond}
+                        onError={setNotice}
+                        onJumpMessage={(id) => {
+                          stickToBottom.current = false;
+                          setVisibleCount(transcript.length);
+                          requestAnimationFrame(() => {
+                            const container = scroll.current;
+                            const target = [
+                              ...(container?.querySelectorAll<HTMLElement>(
+                                "[data-message-id]"
+                              ) ?? []),
+                            ].find((entry) => entry.dataset.messageId === id);
+                            if (container && target) {
+                              container.scrollTop +=
+                                target.getBoundingClientRect().top -
+                                container.getBoundingClientRect().top;
+                            }
+                          });
+                        }}
+                        onTranscriptAction={transcriptAction}
+                        onRequestContextItems={() => {
+                          const workspace = selectedWorkspace.path;
+                          void request<unknown>("workspaceContext", {
+                            path: workspace,
+                          })
+                            .then((items) => {
+                              if (
+                                !Array.isArray(items) ||
+                                !items.every((item) => typeof item === "string")
+                              ) {
+                                throw new Error(
+                                  "Host returned invalid Workspace files"
+                                );
+                              }
+                              if (selectedRef.current === selectedThread.id) {
+                                setContextItems(items);
+                              }
+                            })
+                            .catch((error: unknown) => {
+                              setNotice(
+                                error instanceof Error
+                                  ? error.message
+                                  : String(error)
+                              );
+                            });
+                        }}
+                        running={running}
+                        threadId={selectedThread.id}
+                        usage={selectedThread.usage}
+                      />
+                    }
                   >
-                    {notice !== "" || selectedThread.error !== undefined ? (
-                      <div className="thread-notice" role="status">
-                        {notice !== "" ? notice : selectedThread.error}
-                      </div>
-                    ) : null}
-                    {selectedThread.status === "error" ? (
-                      <button
-                        className="action primary"
-                        onClick={() => {
-                          void request("threadRetry", {
+                    <ThreadHeader
+                      agent={
+                        <span className="thread-agent">
+                          {selectedThread.agentId !== undefined
+                            ? agentConfig[selectedThread.agentId].name
+                            : "Agent"}
+                        </span>
+                      }
+                      status={selectedThread.status}
+                      name={selectedThread.name}
+                      onClose={() => {
+                        closeThread(selectedThread);
+                      }}
+                      onRename={() => {
+                        // oxlint-disable-next-line eslint/no-alert -- WebKit delegates prompt to a native Rename sheet, like VS Code's input box.
+                        const name = window.prompt(
+                          "Rename Thread",
+                          selectedThread.name
+                        );
+                        if (name !== null) {
+                          void request("threadRename", {
+                            name,
                             threadId: selectedThread.id,
                           }).catch((error: unknown) => {
                             setNotice(
@@ -1560,148 +1298,101 @@ const App = (): React.JSX.Element => {
                                 : String(error)
                             );
                           });
-                        }}
-                        type="button"
-                      >
-                        Retry
-                      </button>
-                    ) : null}
-                  </Conversation>
-                  {interaction?.kind === "elicitation" ? (
-                    <div className="mac-elicitation">
-                      <InteractionQuestion interaction={interaction} />
-                      <Interaction
-                        interaction={interaction}
-                        onCancel={() => {
-                          void request("threadCancel", {
-                            threadId: selectedThread.id,
-                          });
-                        }}
-                        onRespond={(id, response) => {
-                          void respondToInteraction(
-                            selectedThread.id,
-                            id,
-                            interaction.kind,
-                            response
-                          ).catch((error: unknown) => {
-                            setNotice(
-                              error instanceof Error
-                                ? error.message
-                                : String(error)
-                            );
-                          });
-                        }}
-                      />
-                    </div>
-                  ) : null}
-                  {(queues[selectedThread.id]?.length ?? 0) > 0 ? (
-                    <ol aria-label="Queued prompts">
-                      {queues[selectedThread.id].map(({ id, text }) => (
-                        <li key={id}>{text}</li>
-                      ))}
-                    </ol>
-                  ) : null}
-                  <Composer
-                    agentId={selectedThread.agentId}
-                    configOptions={selectedThread.configOptions ?? []}
-                    commands={selectedThread.commands ?? []}
-                    contextItems={contextItems}
-                    copyNotice={copyNotice}
-                    drafts={drafts[selectedThread.id] ?? []}
-                    forkSupported={
-                      selectedThread.operations?.forkMessage === true
-                    }
-                    historyItems={transcript}
-                    interaction={interaction}
-                    key={selectedThread.id}
-                    onDraftsConsumed={() => {
-                      setDrafts((current) => ({
-                        ...current,
-                        [selectedThread.id]: [],
-                      }));
-                    }}
-                    onError={setNotice}
-                    onJumpMessage={(id) => {
-                      stickToBottom.current = false;
-                      setVisibleCount(transcript.length);
-                      requestAnimationFrame(() => {
-                        const container = scroll.current;
-                        const target = [
-                          ...(container?.querySelectorAll<HTMLElement>(
-                            "[data-message-id]"
-                          ) ?? []),
-                        ].find((entry) => entry.dataset.messageId === id);
-                        if (container && target) {
-                          container.scrollTop +=
-                            target.getBoundingClientRect().top -
-                            container.getBoundingClientRect().top;
                         }
-                      });
-                    }}
-                    onTranscriptAction={transcriptAction}
-                    onRequestContextItems={() => {
-                      const workspace = selectedWorkspace.path;
-                      void request<unknown>("workspaceContext", {
-                        path: workspace,
-                      })
-                        .then((items) => {
-                          if (
-                            !Array.isArray(items) ||
-                            !items.every((item) => typeof item === "string")
-                          ) {
-                            throw new Error(
-                              "Host returned invalid Workspace files"
-                            );
-                          }
-                          if (selectedRef.current === selectedThread.id) {
-                            setContextItems(items);
-                          }
-                        })
-                        .catch((error: unknown) => {
-                          setNotice(
-                            error instanceof Error
-                              ? error.message
-                              : String(error)
-                          );
-                        });
-                    }}
-                    running={running}
-                    threadId={selectedThread.id}
-                    usage={selectedThread.usage}
-                  />
-                  {interaction?.kind === "permission" ? (
-                    <Interaction
-                      interaction={interaction}
-                      onCancel={() => {
-                        void respondToInteraction(
-                          selectedThread.id,
-                          interaction.id,
-                          interaction.kind,
-                          { action: "cancel" }
-                        ).catch((error: unknown) => {
-                          setNotice(
-                            error instanceof Error
-                              ? error.message
-                              : String(error)
-                          );
-                        });
-                      }}
-                      onRespond={(id, response) => {
-                        void respondToInteraction(
-                          selectedThread.id,
-                          id,
-                          interaction.kind,
-                          response
-                        ).catch((error: unknown) => {
-                          setNotice(
-                            error instanceof Error
-                              ? error.message
-                              : String(error)
-                          );
-                        });
                       }}
                     />
-                  ) : null}
+                    <Conversation
+                      className="mac-transcript"
+                      hasOlder={transcriptRestore.current?.hasOlder === true}
+                      onAction={transcriptAction}
+                      onCopied={() => {
+                        setCopyNotice((count) => count + 1);
+                      }}
+                      onJumpLatest={() => {
+                        prepend.current = null;
+                        stickToBottom.current = true;
+                      }}
+                      onLoadOlder={() => {
+                        const container = scroll.current;
+                        if (container) {
+                          prepend.current = {
+                            height: container.scrollHeight,
+                            top: container.scrollTop,
+                          };
+                          stickToBottom.current = false;
+                        }
+                        void loadOlder();
+                      }}
+                      onScroll={(container, nearLatest) => {
+                        stickToBottom.current = nearLatest;
+                        if (
+                          container.scrollTop < 100 &&
+                          prepend.current === null &&
+                          (transcriptRestore.current?.hasOlder === true ||
+                            visibleCount < transcript.length)
+                        ) {
+                          prepend.current = {
+                            height: container.scrollHeight,
+                            top: container.scrollTop,
+                          };
+                          stickToBottom.current = false;
+                          if (transcriptRestore.current?.hasOlder === true) {
+                            void loadOlder();
+                          } else {
+                            setVisibleCount((count) => count + 100);
+                          }
+                        }
+                      }}
+                      onSetupOptionChange={() => {
+                        setNotice("");
+                      }}
+                      processing={selectedThread.status === "running"}
+                      scrollRef={scroll}
+                      selected={{
+                        forkSupported:
+                          selectedThread.operations?.forkMessage === true,
+                        id: selectedThread.id,
+                        items: transcript,
+                        status: selectedThread.status,
+                      }}
+                      selectedSetupOptions={[]}
+                      visibleCount={visibleCount}
+                      writeClipboard={async (text) => {
+                        if (
+                          (await request<unknown>("copyTranscriptText", {
+                            text,
+                          })) !== true
+                        ) {
+                          throw new Error("Clipboard write not confirmed");
+                        }
+                      }}
+                    >
+                      {notice !== "" || selectedThread.error !== undefined ? (
+                        <div className="thread-notice" role="status">
+                          {notice !== "" ? notice : selectedThread.error}
+                        </div>
+                      ) : null}
+                      {selectedThread.status === "error" ? (
+                        <button
+                          className="action primary"
+                          onClick={() => {
+                            void request("threadRetry", {
+                              threadId: selectedThread.id,
+                            }).catch((error: unknown) => {
+                              setNotice(
+                                error instanceof Error
+                                  ? error.message
+                                  : String(error)
+                              );
+                            });
+                          }}
+                          type="button"
+                        >
+                          Retry
+                        </button>
+                      ) : null}
+                    </Conversation>
+                  </ThreadTurnControls>
                 </section>
               ) : (
                 <>
@@ -1841,167 +1532,28 @@ const App = (): React.JSX.Element => {
           </button>
         </dialog>
       ) : null}
-      {historyWorkspace !== null ? (
-        <dialog
-          aria-labelledby="history-dialog-title"
-          className="agent-dialog"
-          id="history-dialog"
-          onClose={() => {
-            setHistoryWorkspace(null);
-          }}
-          ref={historyDialog}
-        >
-          <h2 id="history-dialog-title" tabIndex={-1}>
-            Thread History
-          </h2>
-          <div className="history-agent-row">
-            <label>
-              Agent
-              <select
-                aria-label="History Agent"
-                onChange={(event) => {
-                  if (isAgentId(event.currentTarget.value)) {
-                    setHistoryAgent(event.currentTarget.value);
-                  }
-                }}
-                value={historyAgent}
-              >
-                {Object.entries(agentConfig).map(([id, agent]) => (
-                  <option key={id} value={id}>
-                    {agent.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {availableHistory.length > 0 ? (
-              <span className="history-count" role="status">
-                {hasBufferedHistory ? `${visibleHistory.length} shown · ` : ""}
-                {availableHistory.length} loaded
-              </span>
-            ) : null}
-          </div>
-          <div
-            className="agent-options history-results"
-            onScroll={(event) => {
-              const list = event.currentTarget;
-              if (
-                historyError === "" &&
-                list.scrollHeight - list.scrollTop - list.clientHeight < 80
-              ) {
-                showMoreHistory();
-              }
-            }}
-          >
-            {availableHistory.length === 0 &&
-            !historyLoading &&
-            !historyHasMore &&
-            historyError === "" ? (
-              <p>No previous Threads in this Workspace.</p>
-            ) : null}
-            {visibleHistory.map((entry) => {
-              const { preview, previewRole } = magpiSessionPreview(
-                historyAgent === "magpi-acp" ? entry.meta : undefined
-              );
-              return (
-                <button
-                  key={entry.sessionId}
-                  onClick={() => {
-                    if (
-                      !workspaces.some(
-                        (workspace) => workspace.path === historyWorkspace
-                      )
-                    ) {
-                      setHistoryError("Workspace is no longer active");
-                      return;
-                    }
-                    let adopted = false;
-                    void request<Thread>("threadAdopt", {
-                      agentId: historyAgent,
-                      cwd: historyWorkspace,
-                      sessionId: entry.sessionId,
-                      threadId: crypto.randomUUID(),
-                    })
-                      .then(async (thread) => {
-                        adopted = true;
-                        setSelected(thread.id);
-                        setHistoryWorkspace(null);
-                        return await request("threadRename", {
-                          name: historyTitle(entry)
-                            .replaceAll(/\s+/gu, " ")
-                            .slice(0, 200)
-                            .replace(/[\uD800-\uDBFF]$/u, "")
-                            .trimEnd(),
-                          threadId: thread.id,
-                        });
-                      })
-                      .catch((error: unknown) => {
-                        const message =
-                          error instanceof Error
-                            ? error.message
-                            : String(error);
-                        if (adopted) {
-                          setNotice(message);
-                        } else {
-                          setHistoryError(message);
-                        }
-                      });
-                  }}
-                  type="button"
-                >
-                  <span className="history-heading">
-                    <span className="history-title">{historyTitle(entry)}</span>
-                    {entry.updatedAt !== undefined &&
-                    Number.isFinite(Date.parse(entry.updatedAt)) ? (
-                      <time className="history-time" dateTime={entry.updatedAt}>
-                        {historyTime(entry.updatedAt)}
-                      </time>
-                    ) : null}
-                  </span>
-                  {preview !== undefined &&
-                  preview.length > 0 &&
-                  previewRole !== undefined ? (
-                    <span className="history-preview">
-                      {previewRole === "user" ? "You" : "Agent"}: {preview}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-            {historyLoading ? (
-              <p className="history-loading" role="status">
-                <span aria-hidden="true" className="thread-operation-spinner" />
-                {historyEntries.length === 0
-                  ? "Loading previous Threads…"
-                  : historyHasMore
-                    ? "Loading more Threads…"
-                    : "Refreshing Thread History…"}
-              </p>
-            ) : null}
-            {historyError !== "" ? <p role="alert">{historyError}</p> : null}
-            {hasBufferedHistory || historyHasMore ? (
-              <button
-                className="history-load-more"
-                disabled={!hasBufferedHistory && historyLoading}
-                onClick={showMoreHistory}
-                type="button"
-              >
-                {hasBufferedHistory || historyError === ""
-                  ? "Load more"
-                  : "Retry loading"}
-              </button>
-            ) : null}
-          </div>
-          <button
-            className="action"
-            onClick={() => {
-              setHistoryWorkspace(null);
-            }}
-            type="button"
-          >
-            Close
-          </button>
-        </dialog>
-      ) : null}
+      <ThreadHistoryDialog
+        workspace={historyWorkspace}
+        threads={hostThreads}
+        request={request}
+        onClose={() => {
+          setHistoryWorkspace(null);
+        }}
+        onReopen={async (entry) => {
+          if (!workspaces.some((workspace) => workspace.path === entry.cwd)) {
+            throw new Error("Workspace is no longer active");
+          }
+          const { id, warning } = await reopenThread(
+            entry,
+            hostThreads,
+            request
+          );
+          setSelected(id);
+          if (warning !== undefined) {
+            setNotice(warning);
+          }
+        }}
+      />
       <SettingsPanel
         agents={settingsAgents}
         appearance={{

@@ -2059,6 +2059,43 @@ details.tool-operation > summary::-webkit-details-marker {
   border-top: 1px solid var(--vscode-panel-border);
   background: var(--vscode-editor-background, var(--vscode-sideBar-background));
 }
+.thread-elicitation {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 40vh;
+  margin: 4px 8px 8px;
+  overflow-y: auto;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  border-left: 2px solid var(--hl-warning);
+  border-radius: 4px;
+  background: color-mix(
+    in srgb,
+    var(--hl-warning) 7%,
+    var(--vscode-editor-background, var(--vscode-sideBar-background))
+  );
+}
+.thread-elicitation .inline-interaction-question {
+  padding: 8px 14px 0;
+  overflow-wrap: anywhere;
+}
+.thread-elicitation .interaction-heading {
+  margin-bottom: 10px;
+  color: var(--hl-warning);
+}
+.thread-elicitation .interaction-question {
+  margin: 0;
+  font-family: var(--mischief-mono-font);
+  font-size: 13px;
+}
+.thread-elicitation .interaction-inline {
+  overflow: visible;
+  border: 0;
+  background: transparent;
+}
+.thread-elicitation .interaction-body {
+  min-height: 32px;
+  padding: 4px 14px 6px;
+}
 #interaction {
   width: min(100%, 720px);
   max-height: 100%;
@@ -2780,6 +2817,116 @@ footer {
 #history-control,
 #skill-picker-control {
   flex: none;
+}
+.agent-dialog {
+  min-width: 280px;
+  padding: 16px;
+  border: 1px solid var(--hl-border);
+  border-radius: 6px;
+  color: var(--hl-fg);
+  background: var(--hl-bg-alt);
+}
+.agent-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+.agent-dialog h2 {
+  margin: 0 0 4px;
+}
+.agent-dialog p {
+  margin: 0 0 12px;
+  color: var(--hl-fg-dim);
+}
+.agent-options {
+  display: grid;
+  gap: 4px;
+}
+.agent-options button {
+  text-align: left;
+  border: 0;
+  border-radius: 4px;
+  padding: 8px;
+  color: var(--hl-fg);
+  background: transparent;
+  cursor: pointer;
+}
+.agent-options button:is(:hover, :focus-visible) {
+  background: var(--hl-hover);
+}
+#history-dialog {
+  box-sizing: border-box;
+  width: min(580px, calc(100vw - 32px));
+  height: min(560px, 80vh);
+}
+#history-dialog[open] {
+  display: grid;
+  grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
+}
+#history-dialog-title:focus {
+  outline: none;
+}
+.history-agent-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.history-count {
+  color: var(--hl-fg-dim);
+  font-size: 11px;
+}
+.history-results {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.history-results.agent-options {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+.history-results:has(> .history-loading:first-child) {
+  align-content: center;
+}
+.agent-dialog .history-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px;
+}
+.history-loading .thread-operation-spinner {
+  color: var(--hl-accent);
+}
+#history-dialog .agent-options button {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+#history-dialog .history-load-more {
+  text-align: center;
+  color: var(--hl-accent);
+}
+.history-heading {
+  display: flex;
+  gap: 12px;
+}
+.history-title,
+.history-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-title {
+  flex: 1;
+  min-width: 0;
+}
+.history-time,
+.history-preview {
+  color: var(--hl-fg-dim);
+}
+.agent-dialog .action {
+  margin-top: 12px;
 }
 #history-list {
   position: absolute;

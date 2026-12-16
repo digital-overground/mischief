@@ -42,16 +42,6 @@ export interface AgentPromptResult {
   stopReason: "completed" | "cancelled";
 }
 
-export interface AgentHistoryEntry {
-  owner?: "host";
-  sessionId: string;
-  cwd: string;
-  title?: string;
-  updatedAt?: string;
-  preview?: string;
-  previewRole?: "user" | "assistant";
-}
-
 export interface PromptImage {
   data: string;
   mimeType: string;
@@ -198,7 +188,6 @@ export interface AgentConnection {
     messageId: string,
     forkId?: string
   ) => Promise<AgentSession>;
-  history: (cwd: string) => Promise<AgentHistoryEntry[]>;
   load: (sessionId: string, cwd: string) => Promise<AgentSession>;
   navigateTreeMessage: (
     sessionId: string,

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Conversation } from "../../../../../shared/webview/thread/conversation";
 import { ThreadHeader } from "../../../../../shared/webview/thread/header";
+import { ThreadTurnControls } from "../../../../../shared/webview/thread/turn-controls";
 import type { AgentId } from "../../../agents/update";
 import { isNonEmpty } from "../../../present";
 import { AgentIcon } from "../../agent-icon";
@@ -12,9 +13,7 @@ import type {
   RenderedTranscriptItem,
 } from "../../protocol";
 import { Composer } from "./composer/composer";
-import { Interaction, InteractionQuestion } from "./interaction";
 import { PlanControl } from "./plan-control";
-import { SteeringControl } from "./steering-control";
 
 const noTranscriptItems: RenderedTranscriptItem[] = [];
 
@@ -142,14 +141,55 @@ export const ThreadView = ({
   const threadId = selected?.id;
   return (
     <section id="thread" aria-busy={blocked}>
-      <div
-        id="thread-content"
-        className={
-          selected?.interaction?.kind === "elicitation"
-            ? "answering"
-            : undefined
+      <ThreadTurnControls
+        interaction={selected?.interaction}
+        steering={selected?.steering}
+        onAction={postMessage}
+        blocked={blocked}
+        composer={
+          <Composer
+            historyItems={visibleMessages}
+            onJumpMessage={(id) => {
+              const index = historyItems.findIndex((item) => item.id === id);
+              if (index !== -1 && index < historyItems.length - visibleCount) {
+                shouldStick.current = false;
+                setVisibleCount(historyItems.length);
+                requestAnimationFrame(() => {
+                  const container = chat.current;
+                  const target = [
+                    ...(container?.querySelectorAll<HTMLElement>(
+                      "[data-message-id]"
+                    ) ?? []),
+                  ].find((element) => element.dataset.messageId === id);
+                  if (container && target) {
+                    container.scrollTop +=
+                      target.getBoundingClientRect().top -
+                      container.getBoundingClientRect().top;
+                  }
+                });
+                return;
+              }
+              const container = chat.current;
+              const target = [
+                ...(container?.querySelectorAll<HTMLElement>(
+                  "[data-message-id]"
+                ) ?? []),
+              ].find((element) => element.dataset.messageId === id);
+              if (container && target) {
+                shouldStick.current = false;
+                // scrollIntoView can also shift the transcript horizontally.
+                container.scrollTop +=
+                  target.getBoundingClientRect().top -
+                  container.getBoundingClientRect().top;
+              }
+            }}
+            contextItems={contextItems}
+            copyNotice={copyNotice}
+            selected={selected}
+            setup={Boolean(setup)}
+            setupSelected={selectedSetupOptions}
+          />
         }
-        inert={blocked || selected?.interaction?.kind === "permission"}
       >
         <ThreadHeader
           agent={
@@ -186,6 +226,7 @@ export const ThreadView = ({
                 ))}
             </>
           }
+          status={selected?.status}
           name={setup ? "Setup" : (selected?.name ?? "Thread")}
           onRename={
             isNonEmpty(threadId)
@@ -248,9 +289,6 @@ export const ThreadView = ({
           transcriptKey={setup ? "setup" : (selected?.id ?? "none")}
           visibleCount={visibleCount}
         >
-          {selected?.interaction?.kind === "elicitation" ? (
-            <InteractionQuestion interaction={selected.interaction} />
-          ) : null}
           <div id="notice">{selected?.error ?? ""}</div>
           <div id="actions">
             {selected?.status === "error" ? (
@@ -277,57 +315,8 @@ export const ThreadView = ({
             ) : null}
           </div>
         </Conversation>
-        <SteeringControl messages={selected?.steering ?? []} />
         <PlanControl plan={plan} key={plan?.id ?? "no-plan"} />
-        {selected?.interaction?.kind === "elicitation" ? (
-          <Interaction interaction={selected.interaction} />
-        ) : null}
-        <Composer
-          historyItems={visibleMessages}
-          onJumpMessage={(id) => {
-            const index = historyItems.findIndex((item) => item.id === id);
-            if (index !== -1 && index < historyItems.length - visibleCount) {
-              shouldStick.current = false;
-              setVisibleCount(historyItems.length);
-              requestAnimationFrame(() => {
-                const container = chat.current;
-                const target = [
-                  ...(container?.querySelectorAll<HTMLElement>(
-                    "[data-message-id]"
-                  ) ?? []),
-                ].find((element) => element.dataset.messageId === id);
-                if (container && target) {
-                  container.scrollTop +=
-                    target.getBoundingClientRect().top -
-                    container.getBoundingClientRect().top;
-                }
-              });
-              return;
-            }
-            const container = chat.current;
-            const target = [
-              ...(container?.querySelectorAll<HTMLElement>(
-                "[data-message-id]"
-              ) ?? []),
-            ].find((element) => element.dataset.messageId === id);
-            if (container && target) {
-              shouldStick.current = false;
-              // scrollIntoView can also shift the transcript horizontally.
-              container.scrollTop +=
-                target.getBoundingClientRect().top -
-                container.getBoundingClientRect().top;
-            }
-          }}
-          contextItems={contextItems}
-          copyNotice={copyNotice}
-          selected={selected}
-          setup={Boolean(setup)}
-          setupSelected={selectedSetupOptions}
-        />
-      </div>
-      {selected?.interaction?.kind === "permission" ? (
-        <Interaction interaction={selected.interaction} />
-      ) : null}
+      </ThreadTurnControls>
       {isNonEmpty(processingLabel) ? (
         <div
           aria-live="polite"
