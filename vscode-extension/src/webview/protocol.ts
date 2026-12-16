@@ -1,4 +1,5 @@
 import type { WorkspaceReview } from "../../../shared/projects/workspace-kickoff";
+import type { Appearance } from "../../../shared/theme/appearance";
 import type { ProjectAction } from "../../../shared/webview/project-workflows";
 import type { AgentStatus } from "../agents/service";
 import type { AgentId } from "../agents/update";
@@ -86,6 +87,7 @@ export type HostToWebviewMessage =
       | { value: unknown }
       | { error: string }
     ))
+  | { type: "appearance"; value: Appearance }
   | {
       type: "showProjectSetup";
       project: string;
@@ -144,6 +146,7 @@ export type WebviewToHostMessage =
   | { type: "setAssignWorkspaceColors"; value: boolean }
   | { type: "setTodoExtensionEnabled"; value: boolean }
   | { type: "setDefaultAgent"; id: string }
+  | { type: "setAppearance"; value: Appearance }
   | {
       type: "saveProjectSetup";
       project: string;

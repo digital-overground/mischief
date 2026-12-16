@@ -454,10 +454,74 @@ if (!(appSettings instanceof HTMLDialogElement)) {
 const diagnostics = appSettings.querySelector(".settings-diagnostics");
 check(
   appSettings.open &&
-    diagnostics !== null &&
+    diagnostics instanceof HTMLDetailsElement &&
+    !diagnostics.open &&
     appSettings.lastElementChild === diagnostics &&
     diagnostics.textContent.includes("Notification permission"),
-  "Settings did not show diagnostics as its last section"
+  "Settings did not show collapsed diagnostics as its last section"
+);
+diagnostics?.querySelector("summary")?.click();
+check(
+  diagnostics instanceof HTMLDetailsElement && diagnostics.open,
+  "Diagnostics did not expand"
+);
+appSettings.close();
+settingsGear.click();
+check(
+  diagnostics instanceof HTMLDetailsElement && !diagnostics.open,
+  "Diagnostics did not collapse on reopening Settings"
+);
+const systemScheme = matchMedia("(prefers-color-scheme: dark)").matches
+  ? "dark"
+  : "light";
+/** @param {string} label Appearance control label. */
+const clickAppearance = (label) => {
+  const button = [
+    ...appSettings.querySelectorAll(".appearance-settings button"),
+  ].find((candidate) =>
+    (
+      (candidate.querySelector(".appearance-caption") ?? candidate)
+        .textContent ?? ""
+    ).startsWith(label)
+  );
+  if (!(button instanceof HTMLButtonElement)) {
+    throw new Error(`Appearance button missing: ${label}`);
+  }
+  button.click();
+};
+clickAppearance("light");
+await waitFor(
+  () =>
+    appSettings.querySelector('.appearance-modes button[aria-pressed="true"]')
+      ?.textContent === "light",
+  "Light mode was not selected"
+);
+clickAppearance("For Visibility");
+await waitFor(
+  () =>
+    document.documentElement.dataset.palette === "sandstone" &&
+    getComputedStyle(document.body).backgroundColor === "rgb(255, 249, 239)" &&
+    !matchMedia("(prefers-color-scheme: dark)").matches,
+  "Light palette did not reach the client and native window"
+);
+clickAppearance("dark");
+await waitFor(
+  () =>
+    document.documentElement.dataset.palette === "tokyo-night-storm" &&
+    matchMedia("(prefers-color-scheme: dark)").matches,
+  "Dark mode did not reach the native window"
+);
+clickAppearance("You’re Absolutely Right");
+await waitFor(
+  () =>
+    document.documentElement.dataset.palette === "dusk" &&
+    getComputedStyle(document.body).backgroundColor === "rgb(39, 42, 56)",
+  "You’re Absolutely Right did not apply Whitby Bay's background"
+);
+clickAppearance("system");
+await waitFor(
+  () => document.documentElement.dataset.colorScheme === systemScheme,
+  "System mode did not restore the macOS appearance"
 );
 appSettings.close();
 check(

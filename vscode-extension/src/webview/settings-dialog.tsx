@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
+import {
+  defaultAppearance,
+  resolveAppearance,
+} from "../../../shared/theme/appearance";
+import { useAppearance } from "../../../shared/webview/appearance";
 import { SettingsPanel } from "../../../shared/webview/settings";
 import type { AgentStatus } from "../agents/service";
 import type { AgentId } from "../agents/update";
@@ -16,10 +21,14 @@ export const SettingsDialog = ({
   const [defaultAgent, setDefaultAgent] = useState("");
   const [agents, setAgents] = useState<AgentStatus[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
+  const [appearance, setAppearance] = useState(defaultAppearance);
+  const { contrast, scheme } = useAppearance(appearance, "vscode");
 
   useEffect(() => {
     const receive = (event: MessageEvent<HostToWebviewMessage>): void => {
-      if (event.data.type === "showSettings") {
+      if (event.data.type === "appearance") {
+        setAppearance(resolveAppearance(event.data.value));
+      } else if (event.data.type === "showSettings") {
         setAssignWorkspaceColors(event.data.assignWorkspaceColors);
         setTodoEnabled(event.data.todoExtensionEnabled);
         setDefaultAgent(event.data.defaultAgent);
@@ -44,6 +53,15 @@ export const SettingsDialog = ({
   return (
     <SettingsPanel
       agents={agents}
+      appearance={{
+        contrast,
+        onChange: (value) => {
+          setAppearance(value);
+          postMessage({ type: "setAppearance", value });
+        },
+        scheme,
+        value: appearance,
+      }}
       assignWorkspaceColors={assignWorkspaceColors}
       defaultAgent={defaultAgent}
       dialogRef={dialog}
