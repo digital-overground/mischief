@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 
+import type { HostEvent } from "../../../shared/host/host-client";
 import type { AgentHandlers } from "../threads/model";
 import { hostConnectionFactory } from "./host-agent-connection";
-import type { HostEvent } from "./host-client";
 
 const THREAD_ID = "123e4567-e89b-4d3a-a456-426614174000";
 

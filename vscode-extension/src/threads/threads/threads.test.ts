@@ -4,11 +4,11 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import type { HostEvent } from "../../../../shared/host/host-client";
 import { ProfileDatabase } from "../../../../shared/profile/profile-database";
 import type { ThreadData } from "../../../../shared/threads/record";
 import type { AgentId } from "../../agents/update";
 import { hostConnectionFactory } from "../../host/host-agent-connection";
-import type { HostEvent } from "../../host/host-client";
 import { isNonEmpty } from "../../present";
 import { testValue } from "../../test-value";
 import type { AgentTreeNavigationOptions } from "../acp/models";

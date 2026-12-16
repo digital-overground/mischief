@@ -6,6 +6,7 @@ import MarkdownIt from "markdown-it";
 import * as vscode from "vscode";
 
 import type { AppSettings } from "../../shared/app-settings";
+import type { HostConnectionStatus } from "../../shared/host/host-client";
 import type { ProfileDatabase } from "../../shared/profile/profile-database";
 import { copyIgnoredWorkspaceFiles } from "../../shared/projects/git";
 import { issueKickoffPrompt } from "../../shared/projects/workspace-kickoff";
@@ -20,7 +21,6 @@ import { requestAgentInstall } from "./agents/install";
 import type { AgentService, AgentStatus } from "./agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "./agents/update";
 import type { AgentId } from "./agents/update";
-import type { HostConnectionStatus } from "./host/host-client";
 import { isDefined, isNonEmpty, isNonZero, isRecord } from "./present";
 import { normalizeWorkspaceName } from "./projects/projects";
 import type { Projects, ProjectsSnapshot } from "./projects/projects";

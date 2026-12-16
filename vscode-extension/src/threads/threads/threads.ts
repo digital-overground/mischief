@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import type { HostEvent } from "../../../../shared/host/host-client";
 import type { ProfileDatabase } from "../../../../shared/profile/profile-database";
 import { isThreadData } from "../../../../shared/threads/record";
 import type { ThreadData } from "../../../../shared/threads/record";
@@ -11,7 +12,6 @@ import {
   workspaceThreads,
 } from "../../../../shared/webview/thread/client";
 import type { AgentId } from "../../agents/update";
-import type { HostEvent } from "../../host/host-client";
 import { isDefined, isNonEmpty } from "../../present";
 import type {
   AgentSessionOperations,

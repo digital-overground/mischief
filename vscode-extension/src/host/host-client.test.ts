@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { HostClient } from "./host-client";
+import { HostClient } from "../../../shared/host/host-client";
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -38,8 +38,15 @@ const serve = async (
           message.type === "hello"
         ) {
           socket.write(
-            `${JSON.stringify({ type: "hello", version })}\n${JSON.stringify({ pid: 42, type: "state" })}\n${threads ? `${JSON.stringify({ threads, type: "threads" })}\n` : ""}`
+            `${JSON.stringify({ features: ["projects", 123], type: "hello", version })}\n${JSON.stringify({ pid: 42, type: "state" })}\n${threads ? `${JSON.stringify({ threads, type: "threads" })}\n` : ""}`
           );
+        } else if (
+          typeof message === "object" &&
+          message !== null &&
+          "action" in message &&
+          message.action === "notify"
+        ) {
+          socket.write('{"type":"notify"}\n');
         } else if (
           typeof message === "object" &&
           message !== null &&
@@ -117,6 +124,31 @@ describe("Host client", () => {
       expect(failure).toMatchObject({
         authentication: { label: "Log in", methodId: "login" },
         message: "Expected failure",
+      });
+    } finally {
+      client.close();
+    }
+  });
+
+  test("publishes negotiated features before snapshots and sends commands without a result", async () => {
+    const { socketPath } = await serve();
+    const client = HostClient.watch({ socketPath });
+    const updates: unknown[] = [];
+    client.onConnectionChange(({ features, state }) => {
+      if (state === "connected") {
+        updates.push(features);
+      }
+    });
+    client.onEvent(({ type }) => {
+      updates.push(type);
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(updates).toStrictEqual([["projects"], "state"]);
+      });
+      client.send("notify", {});
+      await vi.waitFor(() => {
+        expect(updates).toStrictEqual([["projects"], "state", "notify"]);
       });
     } finally {
       client.close();

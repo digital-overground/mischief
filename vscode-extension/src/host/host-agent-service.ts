@@ -1,7 +1,7 @@
+import type { HostClient } from "../../../shared/host/host-client";
 import type { AgentService, AgentStatus } from "../agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "../agents/update";
 import type { AgentId } from "../agents/update";
-import type { HostClient } from "./host-client";
 
 type HostAgentTransport = Pick<HostClient, "request">;
 
