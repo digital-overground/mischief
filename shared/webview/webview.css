@@ -72,6 +72,9 @@ main {
   background: var(--vscode-editorWidget-background);
   box-shadow: 0 4px 16px var(--vscode-widget-shadow);
 }
+#settings-dialog {
+  width: min(520px, calc(100vw - 24px));
+}
 #project-setup-dialog {
   height: min(560px, 80vh);
 }
@@ -197,6 +200,12 @@ main {
   gap: 8px;
   padding: 12px;
   border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+}
+.settings-fields {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
 }
 .settings-header {
   min-height: 36px;
@@ -481,6 +490,35 @@ select:disabled {
     var(--vscode-editorWidget-background)
   );
 }
+.workspace-project {
+  padding-inline-start: 8px;
+}
+.workspace-project h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 4px 4px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.workspace-project h3 svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.workspace-primary {
+  width: fit-content;
+  padding: 0 4px;
+  border: 1px solid var(--hl-border);
+  border-radius: 4px;
+  color: var(--hl-fg-dim);
+  font-size: 10px;
+}
+.discovered-workspaces summary {
+  margin: 5px 8px;
+  color: var(--hl-fg-dim);
+  cursor: pointer;
+}
 .workspace-list .row:is(:hover, :focus-within) {
   background: color-mix(
     in srgb,
@@ -514,6 +552,10 @@ select:disabled {
 .thread-row > .row-open {
   padding-left: 18px;
 }
+.thread-label {
+  display: flex;
+  min-width: 0;
+}
 #navigator-list .thread-row.has-status > .row-open {
   padding-left: 0;
 }
@@ -525,7 +567,7 @@ select:disabled {
   );
   color: var(--vscode-menu-foreground, var(--vscode-foreground));
 }
-.workspace-list > .workspace-node > .workspace-row.closing {
+.workspace-list .workspace-node > .workspace-row.closing {
   background: var(
     --vscode-menu-background,
     var(--vscode-editorWidget-background)
@@ -1139,6 +1181,41 @@ select:disabled {
   height: 14px;
   max-height: 14px;
 }
+.transcript-viewport {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+.transcript-jump-latest {
+  position: absolute;
+  z-index: 1;
+  bottom: 8px;
+  left: 50%;
+  display: flex;
+  min-height: 28px;
+  max-width: calc(100% - 16px);
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: var(--vscode-editorWidget-background);
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, #0004);
+  color: var(--vscode-foreground);
+  font: 12px var(--mischief-ui-font);
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+.transcript-jump-latest:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+.transcript-jump-latest:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
 #chat {
   flex: 1;
   min-width: 0;
@@ -1634,6 +1711,13 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.transcript-diagram {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.75em 0;
+  border-radius: 4px;
+}
 .markdown pre code {
   padding: 0;
   background: transparent;
@@ -1642,10 +1726,13 @@ pre {
 .markdown .shiki span {
   color: var(--shiki-light);
 }
-body.vscode-dark .markdown .shiki,
-body.vscode-dark .markdown .shiki span,
-body.vscode-high-contrast .markdown .shiki,
-body.vscode-high-contrast .markdown .shiki span {
+body:is(.vscode-dark, .vscode-high-contrast, [data-color-scheme="dark"])
+  .markdown
+  .shiki,
+body:is(.vscode-dark, .vscode-high-contrast, [data-color-scheme="dark"])
+  .markdown
+  .shiki
+  span {
   color: var(--shiki-dark);
 }
 .markdown .shiki {

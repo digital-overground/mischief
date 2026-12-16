@@ -1,22 +1,7 @@
+import type { AgentStatus } from "../../../shared/agents/status";
 import type { AgentId } from "./update";
 
-export interface AgentStatus {
-  id: AgentId;
-  name: string;
-  installedVersion?: string;
-  latestVersion?: string;
-  managed?: boolean;
-  error?: string;
-  state:
-    | "waiting"
-    | "checking"
-    | "installing"
-    | "updateAvailable"
-    | "current"
-    | "newer"
-    | "unknown"
-    | "missing";
-}
+export type { AgentStatus } from "../../../shared/agents/status";
 
 export interface AgentService {
   availableAgents: () => AgentId[];

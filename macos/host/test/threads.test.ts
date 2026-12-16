@@ -14,6 +14,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { HostThreadStore } from "../thread-store";
 import { HostThreads } from "../threads";
+import type { ThreadNotice } from "../threads";
 
 const roots: string[] = [];
 const acpSession = (sessionId: string) => ({
@@ -707,6 +708,108 @@ describe("Host Threads", () => {
     expect(prompts).toBe(0);
   });
 
+  test("notifies once on waiting, on failure, and when successful queued prompts finish", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-host-notices-"));
+    roots.push(root);
+    const turns = [
+      deferred<Error>(),
+      deferred<"completed">(),
+      deferred<"completed">(),
+    ] as const;
+    const notices: ThreadNotice[] = [];
+    const previews: (string | undefined)[] = [];
+    let started = 0;
+    const threads = await HostThreads.open(
+      root,
+      {
+        cancel: async () => {
+          await Promise.resolve();
+        },
+        create: async () => await Promise.resolve(acpSession("session-1")),
+        load: async () => await Promise.resolve(acpSession("session-1")),
+        prompt: async () => {
+          const turn = turns[started];
+          started += 1;
+          const result = await turn?.promise;
+          if (result instanceof Error) {
+            throw result;
+          }
+          return "completed";
+        },
+        setConfig: async () => {
+          await Promise.resolve();
+        },
+      },
+      () => {},
+      (notice, _thread, preview) => {
+        notices.push(notice);
+        previews.push(preview);
+      }
+    );
+    const chunk = (messageId: string, text: string): void => {
+      threads.event({
+        agentId: "magpi-acp",
+        sessionId: "session-1",
+        type: "acpUpdate",
+        update: {
+          content: { text, type: "text" },
+          messageId,
+          sessionUpdate: "agent_message_chunk",
+        },
+      });
+    };
+    const created = await threads.create("magpi-acp", "/workspace");
+    expect(notices).toStrictEqual([]);
+    await threads.prompt(created.id, "Needs permission");
+    await vi.waitFor(() => {
+      expect(started).toBe(1);
+    });
+    const question = {
+      agentId: "magpi-acp",
+      interactionId: "question-1",
+      request: {
+        message: "Which export?",
+        mode: "form" as const,
+        requestedSchema: { properties: {}, type: "object" as const },
+        sessionId: "session-1",
+      },
+      type: "acpElicitation" as const,
+    };
+    threads.event(question);
+    threads.event(question);
+    expect(notices).toStrictEqual(["waiting"]);
+    turns[0].resolve(new Error("Agent lost connection"));
+    await vi.waitFor(() => {
+      expect(notices).toStrictEqual(["waiting", "error"]);
+    });
+    await threads.prompt(created.id, "First", [], "vscode");
+    await threads.prompt(created.id, "Second", [], "macos");
+    expect(threads.snapshot()[0]?.lastPromptClient).toBe("macos");
+    const store = await HostThreadStore.open(root);
+    try {
+      expect(store.all()[0]?.lastPromptClient).toBe("macos");
+    } finally {
+      store.close();
+    }
+    await vi.waitFor(() => {
+      expect(started).toBe(2);
+    });
+    chunk("first", "Earlier turn");
+    turns[1].resolve("completed");
+    await vi.waitFor(() => {
+      expect(started).toBe(3);
+    });
+    expect(notices).toStrictEqual(["waiting", "error"]);
+    chunk("progress", "Intermediate update");
+    chunk("last", "Export ");
+    chunk("last", "passed.");
+    turns[2].resolve("completed");
+    await vi.waitFor(() => {
+      expect(notices).toStrictEqual(["waiting", "error", "completed"]);
+    });
+    expect(previews).toStrictEqual(["Which export?", "", "Export passed."]);
+  });
+
   test("runs queued prompts in order and returns queued text on cancel", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "mischief-host-threads-"));
     roots.push(root);
@@ -716,6 +819,7 @@ describe("Host Threads", () => {
     ];
     const prompts: string[] = [];
     const events: unknown[] = [];
+    const notify = vi.fn<(notice: ThreadNotice) => void>();
     const threads = await HostThreads.open(
       root,
       {
@@ -739,7 +843,8 @@ describe("Host Threads", () => {
       },
       (event) => {
         events.push(event);
-      }
+      },
+      notify
     );
     const created = await threads.create("magpi-acp", "/workspace");
     await expect(threads.prompt(created.id, "First")).resolves.toMatchObject({
@@ -762,6 +867,7 @@ describe("Host Threads", () => {
     await vi.waitFor(() => {
       expect(threads.snapshot()[0]).toMatchObject({ status: "idle" });
     });
+    expect(notify).not.toHaveBeenCalled();
     expect(events).toContainEqual({
       drafts: ["Third"],
       threadId: created.id,
@@ -806,7 +912,9 @@ describe("Host Threads", () => {
       });
     });
 
-    const restarted = await HostThreads.open(root, acp, () => {});
+    const notify = vi.fn<(notice: ThreadNotice) => void>();
+    const restarted = await HostThreads.open(root, acp, () => {}, notify);
+    expect(notify).not.toHaveBeenCalled();
     expect(restarted.snapshot()).toMatchObject([
       {
         error: "Host stopped during an active turn",

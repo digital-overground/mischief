@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import * as vscode from "vscode";
 
+import type { AppSettings } from "../../shared/app-settings";
+import { isAppSettings } from "../../shared/app-settings";
 import { requestAgentInstall } from "./agents/install";
 import type { AgentService } from "./agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "./agents/update";
@@ -30,7 +32,12 @@ const PROJECTS_VERSION_KEY = "mischief.profileDatabaseProjectsVersion";
 let database: ProfileDatabase | undefined;
 let activeThreads: Threads | undefined;
 
-const defaultAgentSetting = (): AgentId | undefined => {
+const defaultAgentSetting = (
+  sharedAgent?: AppSettings["defaultAgent"]
+): AgentId | undefined => {
+  if (sharedAgent !== undefined) {
+    return sharedAgent ?? undefined;
+  }
   const value = vscode.workspace
     .getConfiguration("mischief")
     .get<unknown>("defaultAgent");
@@ -38,9 +45,10 @@ const defaultAgentSetting = (): AgentId | undefined => {
 };
 
 const configuredAvailableAgent = (
-  manager: AgentService
+  manager: AgentService,
+  defaultAgent?: AppSettings["defaultAgent"]
 ): AgentId | undefined => {
-  const agentId = defaultAgentSetting();
+  const agentId = defaultAgentSetting(defaultAgent);
   return agentId !== undefined && manager.availableAgents().includes(agentId)
     ? agentId
     : undefined;
@@ -48,11 +56,12 @@ const configuredAvailableAgent = (
 
 const softwareSetup = (
   manager: AgentService,
-  storage: vscode.Memento
+  storage: vscode.Memento,
+  defaultAgent: () => AgentId | undefined
 ): ThreadSetup => {
   let installingAddons = false;
   let waitingFor: SoftwareRequirement | undefined;
-  let selectedAgent = defaultAgentSetting();
+  let selectedAgent: AgentId | undefined;
   const nextRequirement = (): SoftwareRequirement | undefined =>
     manager.availableAgents().length > 0 ? undefined : "agents";
   const prompt = (agentId?: AgentId): SetupStep | undefined => {
@@ -95,7 +104,7 @@ const softwareSetup = (
     const addons = missingRecommendedAddons();
     return storage.get<boolean>(ADDONS_OFFERED_KEY, false) ||
       addons.length === 0 ||
-      selectedAgent !== "magpi-acp" ||
+      (selectedAgent ?? defaultAgent()) !== "magpi-acp" ||
       !manager.availableAgents().includes("magpi-acp") ||
       (manager.piCli() === undefined && !commandExists("pi"))
       ? undefined
@@ -185,6 +194,8 @@ export const activate = async (
     await context.globalState.update(PROJECTS_VERSION_KEY, 1);
   }
   const hostClient = HostClient.watch();
+  let appSettings: AppSettings | undefined;
+  let seededSettings = false;
   const hostAgents = new HostAgentService(hostClient);
   context.subscriptions.push({
     dispose: () => {
@@ -208,11 +219,57 @@ export const activate = async (
     context.extensionUri,
     context.globalState,
     database,
-    softwareSetup(hostAgents, context.globalState),
-    hostAgents
+    softwareSetup(hostAgents, context.globalState, () =>
+      defaultAgentSetting(appSettings?.defaultAgent)
+    ),
+    hostAgents,
+    hostClient
   );
+  const seed = async (
+    key: "defaultAgent" | "projectColors",
+    value: AgentId | boolean
+  ): Promise<void> => {
+    try {
+      await hostClient.request("setAppSetting", {
+        key,
+        onlyIfUnset: true,
+        value,
+      });
+    } catch (error) {
+      log(String(error));
+    }
+  };
+  hostClient.onEvent((event) => {
+    if (event.type === "appSettings" && isAppSettings(event.settings)) {
+      appSettings = event.settings;
+      if (!seededSettings) {
+        seededSettings = true;
+        const config = vscode.workspace.getConfiguration("mischief");
+        const defaultAgent =
+          config.inspect<unknown>("defaultAgent")?.globalValue;
+        const projectColors = config.inspect<boolean>(
+          "assignWorkspaceColors"
+        )?.globalValue;
+        if (appSettings.defaultAgent === undefined && isAgentId(defaultAgent)) {
+          void seed("defaultAgent", defaultAgent);
+        }
+        if (
+          appSettings.projectColors === undefined &&
+          typeof projectColors === "boolean"
+        ) {
+          void seed("projectColors", projectColors);
+        }
+      }
+      threads.setPreferredAgent(
+        configuredAvailableAgent(hostAgents, appSettings.defaultAgent)
+      );
+      view.forwardAppSettings(appSettings);
+    }
+  });
   hostAgents.onChange((statuses) => {
-    threads.setPreferredAgent(configuredAvailableAgent(hostAgents));
+    threads.setPreferredAgent(
+      configuredAvailableAgent(hostAgents, appSettings?.defaultAgent)
+    );
     view.forwardAgentStatuses(statuses);
   });
   hostClient.onConnectionChange((status) => {
@@ -266,7 +323,9 @@ export const activate = async (
         view.configurationChanged();
       }
       if (event.affectsConfiguration("mischief.defaultAgent")) {
-        threads.setPreferredAgent(configuredAvailableAgent(hostAgents));
+        threads.setPreferredAgent(
+          configuredAvailableAgent(hostAgents, appSettings?.defaultAgent)
+        );
       }
     })
   );

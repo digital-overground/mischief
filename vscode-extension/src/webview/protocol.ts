@@ -47,6 +47,7 @@ export type HostToWebviewMessage =
       font: string;
       agentIcons?: Partial<Record<AgentId, string>>;
       projects: ProjectsSnapshot;
+      revealLatest?: number;
       setup?: RenderedSetupStep;
       threads: RenderedThreadsSnapshot;
     }
@@ -71,6 +72,7 @@ export type HostToWebviewMessage =
   | { type: "toggleProjectsMenu" }
   | {
       type: "showSettings";
+      open?: false;
       assignWorkspaceColors: boolean;
       defaultAgent: string;
       todoExtensionEnabled?: boolean;

@@ -325,6 +325,15 @@ describe("Host Agent connection", () => {
     await expect(
       connection.prompt("session-1", "hello", [])
     ).resolves.toStrictEqual({ stopReason: "completed" });
+    expect(host.requests).toContainEqual({
+      action: "threadPrompt",
+      fields: {
+        client: "vscode",
+        images: [],
+        text: "hello",
+        threadId: THREAD_ID,
+      },
+    });
 
     host.emit({
       agentId: "codex-acp",

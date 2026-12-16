@@ -224,84 +224,124 @@ describe("view provider", () => {
     }
   });
 
-  test("saves Project setup defaults independently of a new Workspace", async () => {
-    const root = await realpath(
-      await mkdtemp(path.join(os.tmpdir(), "mischief-project-defaults-"))
-    );
-    try {
-      await exec("git", ["-C", root, "init"]);
-      const current = {
-        ahead: 0,
-        behind: 0,
-        changes: 0,
-        current: true,
-        linked: true,
-        name: "project",
-        path: root,
-      };
-      let receive: ((message: unknown) => void) | undefined;
-      const provider = new MischiefView(
-        testValue<never>({
-          open: async () =>
-            await Promise.resolve(
-              projectsFixture({
-                projects: [{ root, workspaces: [current] }],
-                ungrouped: [],
-              })
-            ),
-        }),
-        testValue<never>({
-          onChange: vi.fn<() => void>(),
-          openWorkspace: vi.fn<() => Promise<void>>(async () => {
-            await Promise.resolve();
+  test.each(["unchanged", "removed ignored file", "changed setup input"])(
+    "revalidates Project defaults before saving (%s)",
+    async (scenario) => {
+      const root = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), "mischief-project-defaults-"))
+      );
+      try {
+        await exec("git", ["-C", root, "init"]);
+        await writeFile(path.join(root, ".gitignore"), "notes.txt\n");
+        const ignored = path.join(root, "notes.txt");
+        await writeFile(ignored, "Local notes");
+        vscode.showErrorMessage.mockClear();
+        const postMessage = vi.fn<(message: unknown) => void>();
+        const current = {
+          ahead: 0,
+          behind: 0,
+          changes: 0,
+          current: true,
+          linked: true,
+          name: "project",
+          path: root,
+        };
+        let receive: ((message: unknown) => void) | undefined;
+        const provider = new MischiefView(
+          testValue<never>({
+            open: async () =>
+              await Promise.resolve(
+                projectsFixture({
+                  projects: [{ root, workspaces: [current] }],
+                  ungrouped: [],
+                })
+              ),
           }),
-          snapshot: () => ({ threads: [] }),
-        }),
-        testValue<never>({ fsPath: process.cwd() }),
-        testValue<never>({
-          get: (_key: string, fallback: unknown) => fallback,
-        }),
-        testValue<never>(profileDatabase())
-      );
-      await provider.initialize(root);
-      await provider.resolveWebviewView(
-        testValue<never>({
-          onDidDispose: vi.fn<() => void>(),
-          webview: {
-            asWebviewUri: (uri: { fsPath: string }) => ({
-              toString: () => `webview:${uri.fsPath}`,
+          testValue<never>({
+            onChange: vi.fn<() => void>(),
+            openWorkspace: vi.fn<() => Promise<void>>(async () => {
+              await Promise.resolve();
             }),
-            cspSource: "webview-csp",
-            html: "",
-            onDidReceiveMessage: (listener: (message: unknown) => void) => {
-              receive = listener;
+            snapshot: () => ({ threads: [] }),
+          }),
+          testValue<never>({ fsPath: process.cwd() }),
+          testValue<never>({
+            get: (_key: string, fallback: unknown) => fallback,
+          }),
+          testValue<never>(profileDatabase())
+        );
+        await provider.initialize(root);
+        await provider.resolveWebviewView(
+          testValue<never>({
+            onDidDispose: vi.fn<() => void>(),
+            webview: {
+              asWebviewUri: (uri: { fsPath: string }) => ({
+                toString: () => `webview:${uri.fsPath}`,
+              }),
+              cspSource: "webview-csp",
+              html: "",
+              onDidReceiveMessage: (listener: (message: unknown) => void) => {
+                receive = listener;
+              },
+              options: {},
+              postMessage,
             },
-            options: {},
-            postMessage: (message: { type: string }) => {
-              if (message.type === "showProjectSetup") {
-                receive?.({
-                  command: "pnpm install",
-                  project: root,
-                  selected: [],
-                  type: "saveProjectSetup",
-                });
-              }
-            },
-          },
-        })
-      );
-      receive?.({ path: root, type: "projectSetup" });
-      await vi.waitFor(async () => {
-        const { settings } = await readWorkspaceSettings(root);
-        expect(settings["mischief.projectSetup"]).toMatchObject({
-          command: "pnpm install",
+          })
+        );
+        receive?.({ path: root, type: "projectSetup" });
+        await vi.waitFor(() => {
+          expect(postMessage).toHaveBeenCalledWith(
+            expect.objectContaining({
+              entries: ["notes.txt"],
+              type: "showProjectSetup",
+            })
+          );
         });
-        expect(settings["mischief.copyIgnoredItems"]).toStrictEqual([]);
-      });
-    } finally {
-      await rm(root, { force: true, recursive: true });
+        const { hashes } = await projectSetupInputs(root);
+        if (scenario === "removed ignored file") {
+          await rm(ignored);
+        } else if (scenario === "changed setup input") {
+          await writeFile(path.join(root, "package.json"), "{}");
+        }
+        receive?.({
+          command: "pnpm install",
+          project: root,
+          selected: ["notes.txt"],
+          type: "saveProjectSetup",
+        });
+        const expected =
+          scenario === "unchanged"
+            ? {
+                errors: [],
+                settings: {
+                  "mischief.copyIgnoredItems": ["notes.txt"],
+                  "mischief.projectSetup": {
+                    approvedCommandHash: setupCommandHash("pnpm install"),
+                    command: "pnpm install",
+                    inputHashes: hashes,
+                  },
+                },
+              }
+            : {
+                errors: [
+                  [
+                    "Mischief: Project inputs changed while reviewing; reopen Project Settings",
+                  ],
+                ],
+                settings: {},
+              };
+        await vi.waitFor(async () => {
+          const { settings } = await readWorkspaceSettings(root);
+          expect({
+            errors: vscode.showErrorMessage.mock.calls,
+            settings,
+          }).toStrictEqual(expected);
+        });
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
     }
-  });
+  );
 
   test("uses Project defaults without saving new Workspace overrides", async () => {
     const parent = await mkdtemp(path.join(os.tmpdir(), "mischief-picker-"));
@@ -2188,19 +2228,9 @@ describe("view provider", () => {
     ]);
   });
 
-  test("opens the owning Workspace before requesting its Thread focus", async () => {
+  test("only selects Threads belonging to the current Workspace", async () => {
     vscode.executeCommand.mockClear();
-    let remoteSelectedAfterWindow = false;
-    const select = vi.fn<(id: string) => Promise<string | undefined>>(
-      async (id) => {
-        await Promise.resolve();
-        if (id === "remote-thread") {
-          remoteSelectedAfterWindow =
-            vscode.executeCommand.mock.calls.length > 0;
-        }
-        return id === "remote-thread" ? "/remote" : "/current";
-      }
-    );
+    const select = vi.fn<(id: string) => Promise<string | undefined>>();
     const threads = {
       onChange: vi.fn<() => void>(),
       openWorkspace: vi.fn<() => Promise<void>>(async () => {
@@ -2257,18 +2287,8 @@ describe("view provider", () => {
     await handle({ id: "local-thread", type: "selectThread" });
     await handle({ id: "remote-thread", type: "selectThread" });
 
-    expect({
-      remoteSelectedAfterWindow,
-      selects: select.mock.calls,
-    }).toStrictEqual({
-      remoteSelectedAfterWindow: true,
-      selects: [["local-thread"], ["remote-thread"]],
-    });
-    expect(vscode.executeCommand).toHaveBeenCalledExactlyOnceWith(
-      "vscode.openFolder",
-      { fsPath: "/remote" },
-      { forceNewWindow: true }
-    );
+    expect(select).toHaveBeenCalledExactlyOnceWith("local-thread");
+    expect(vscode.executeCommand).not.toHaveBeenCalled();
   });
 
   test("focuses Mischief when the owning Instance receives a remote Thread selection", async () => {
@@ -2281,13 +2301,17 @@ describe("view provider", () => {
         ) => {
           emit = listener;
         },
-        snapshot: () => ({ threads: [] }),
+        snapshot: () => ({
+          selected: { id: "thread", items: [] },
+          threads: [],
+        }),
       }),
       testValue<never>({ fsPath: process.cwd() }),
       testValue<never>({}),
       testValue<never>(profileDatabase())
     );
     const show = vi.fn<(preserveFocus: boolean) => void>();
+    const postMessage = vi.fn<(message: unknown) => void>();
     Object.assign(provider, {
       view: {
         show,
@@ -2295,7 +2319,7 @@ describe("view provider", () => {
           asWebviewUri: (uri: { fsPath: string }) => ({
             toString: () => uri.fsPath,
           }),
-          postMessage: vi.fn<() => void>(),
+          postMessage,
         },
       },
     });
@@ -2309,6 +2333,12 @@ describe("view provider", () => {
         commands: [["workbench.view.extension.mischief"]],
         show: [[false]],
       });
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          revealLatest: 1,
+          type: "state",
+        })
+      );
     });
   });
 
@@ -2665,7 +2695,7 @@ describe("view provider", () => {
     });
   });
 
-  test("loads static assets and counts visible Thread attention in the native badge", async () => {
+  test("loads static assets and scopes Threads and the native badge to the current Workspace", async () => {
     const postMessage = vi.fn<(message: unknown) => void>();
     const webview = {
       asWebviewUri: (uri: { fsPath: string }) => ({
@@ -2685,32 +2715,48 @@ describe("view provider", () => {
         emit = listener;
       },
       snapshot: () => ({
-        threads: ["waiting", "completed"].map((id) => ({
-          id,
-          indicator: id === "waiting" ? "waiting" : "completed",
-          name: id,
-          needsAttention,
+        threads: ["/workspace", "/sibling", "/other"].map((workspace) => ({
+          id: workspace,
+          indicator: "waiting",
+          name: workspace,
+          needsAttention: workspace !== "/workspace" || needsAttention,
           updatedAt: "2026-01-01T00:00:00.000Z",
-          workspace: "/workspace",
+          workspace,
         })),
+        workspace: "/workspace",
       }),
     };
     const provider = new MischiefView(
       testValue<never>({
         refresh: async () => {
           await Promise.resolve();
+          const workspace = {
+            ahead: 0,
+            behind: 0,
+            changes: 0,
+            current: true,
+            linked: false,
+            name: "workspace",
+            path: "/workspace",
+          };
           return projectsFixture({
-            projects: [],
-            ungrouped: [
+            projects: [
               {
-                ahead: 0,
-                behind: 0,
-                changes: 0,
-                current: false,
-                linked: false,
-                name: "workspace",
-                path: "/workspace",
+                root: "/workspace",
+                workspaces: [
+                  workspace,
+                  {
+                    ...workspace,
+                    current: false,
+                    linked: true,
+                    name: "sibling",
+                    path: "/sibling",
+                  },
+                ],
               },
+            ],
+            ungrouped: [
+              { ...workspace, current: false, name: "other", path: "/other" },
             ],
           });
         },
@@ -2724,8 +2770,8 @@ describe("view provider", () => {
     await provider.resolveWebviewView(testValue<never>(view));
 
     expect(testValue<{ badge?: unknown }>(view).badge).toStrictEqual({
-      tooltip: "2 Threads need attention",
-      value: 2,
+      tooltip: "1 Thread needs attention",
+      value: 1,
     });
     needsAttention = false;
     emit?.();
@@ -2740,6 +2786,10 @@ describe("view provider", () => {
           "codex-acp": `webview:${process.cwd()}/media/agents/codex-acp.svg`,
           "magpi-acp": `webview:${process.cwd()}/media/agents/magpi-acp.svg`,
         },
+        threads: {
+          threads: [expect.objectContaining({ workspace: "/workspace" })],
+          workspace: "/workspace",
+        },
       })
     );
     expect(webview.html).toContain('id="root"');
@@ -2750,7 +2800,7 @@ describe("view provider", () => {
     }).toStrictEqual({ csp: true, placeholders: false, uris: true });
   });
 
-  test("posts synchronized Workspace and Thread summaries after a database change", async () => {
+  test("refreshes navigation without showing Threads in a window with no current Workspace", async () => {
     const postMessage = vi.fn<(message: unknown) => void>();
     let databaseChanged: (() => void) | undefined;
     let workspaces: unknown[] = [];
@@ -2822,11 +2872,7 @@ describe("view provider", () => {
       expect(postMessage).toHaveBeenCalledWith(
         expect.objectContaining({
           projects: projectsSnapshot,
-          threads: testValue<unknown>(
-            expect.objectContaining({
-              threads: [expect.objectContaining({ workspace: "/remote" })],
-            })
-          ),
+          threads: { threads: [] },
           type: "state",
         })
       );
@@ -3480,7 +3526,7 @@ describe("view provider", () => {
             {
               id: "assistant-1",
               kind: "assistant",
-              text: "**Bold** <script>alert(1)</script> [Open](file:///workspace/src/view.ts) `RoundReview.swift:27` and `Sources/View/PlayerInput.swift:307–308`.\n\n```typescript\nconst answer: number = 42;\n```",
+              text: "**Bold** <script>alert(1)</script> [Open](file:///workspace/src/view.ts) `RoundReview.swift:27` and `Sources/View/PlayerInput.swift:307–308`. [`EditScorecard.swift:87`](Sources/Game/EditScorecard.swift#L87)\n\n```typescript\nconst answer: number = 42;\n```",
             },
           ],
         },
@@ -3505,7 +3551,7 @@ describe("view provider", () => {
     const html = state.threads.selected.items[0]?.html;
     expect(
       html?.startsWith(
-        '<p><strong>Bold</strong> &lt;script&gt;alert(1)&lt;/script&gt; <a href="file:///workspace/src/view.ts">Open</a> <a href="RoundReview.swift#L27"><code>RoundReview.swift:27</code></a> and <a href="Sources/View/PlayerInput.swift#L307"><code>Sources/View/PlayerInput.swift:307–308</code></a>.</p>\n'
+        '<p><strong>Bold</strong> &lt;script&gt;alert(1)&lt;/script&gt; <a href="file:///workspace/src/view.ts">Open</a> <a href="RoundReview.swift#L27"><code>RoundReview.swift:27</code></a> and <a href="Sources/View/PlayerInput.swift#L307"><code>Sources/View/PlayerInput.swift:307–308</code></a>. <a href="Sources/Game/EditScorecard.swift#L87"><code>EditScorecard.swift:87</code></a></p>\n'
       )
     ).toBeTruthy();
     expect({

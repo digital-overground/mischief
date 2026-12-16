@@ -3,34 +3,29 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { projectHue } from "../../shared/projects/project-color.js";
 import {
   copyIgnoredWorkspaceFiles,
   createGitWorkspace,
   discoverGitProject,
   getGitHubIssueRepository,
-  ignoredWorkspaceFiles,
   normalizeGitHubRepository,
   setGitHubIssueRepository,
   sourceBranches,
 } from "../../vscode-extension/src/projects/git.js";
 import { listOpenGitHubIssues } from "../../vscode-extension/src/projects/github.js";
 import { listOpenLinearIssues } from "../../vscode-extension/src/projects/linear.js";
-import {
-  projectSetupInputs,
-  setupCommandHash,
-} from "../../vscode-extension/src/projects/setup.js";
-import {
-  readWorkspaceSettings,
-  updateWorkspaceSetting,
-} from "../../vscode-extension/src/workspace-settings.js";
+import { verifyProjectSetup } from "../../vscode-extension/src/projects/setup.js";
+import type { ProjectSetupChoice } from "../../vscode-extension/src/projects/setup.js";
 import { activateWorkspace, snapshot } from "./library.js";
+
+export {
+  previewProjectSetup as projectPreview,
+  saveProjectSetup as saveProject,
+} from "../../vscode-extension/src/projects/setup.js";
 
 // oxlint-disable-next-line typescript/strict-void-return -- promisify supports Node callbacks returning a process handle
 const run = promisify(execFile);
-const COPY_KEY = "mischief.copyIgnoredItems";
-const SETUP_KEY = "mischief.projectSetup";
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
 
 export const activeProject = async (
   candidate: string,
@@ -60,85 +55,30 @@ export const workspaceStatuses = async (profile?: string) => {
     ),
   ];
   const projects = await Promise.all(
-    roots.map(async (root) => await discoverGitProject(root))
+    roots.map(async (root) => {
+      const project = await discoverGitProject(root);
+      return project?.root === root ? project : undefined;
+    })
   );
-  return library.workspaces.flatMap((workspace) => {
-    const project = projects.find(
-      (candidate) => candidate?.root === workspace.projectRoot
-    );
-    const status = project?.workspaces.find(
-      (item) => item.path === workspace.path
-    );
-    return status === undefined ? [] : [{ ...status, path: workspace.path }];
-  });
-};
-
-export const projectPreview = async (root: string) => {
-  const [entries, { settings }, { hashes, suggestions }] = await Promise.all([
-    ignoredWorkspaceFiles(root),
-    readWorkspaceSettings(root),
-    projectSetupInputs(root),
-  ]);
-  const saved = settings[COPY_KEY];
-  const setup = settings[SETUP_KEY];
-  const command =
-    isRecord(setup) && typeof setup.command === "string" ? setup.command : "";
-  const review =
-    isRecord(setup) &&
-    (setup.approvedCommandHash !== setupCommandHash(command) ||
-      JSON.stringify(setup.inputHashes) !== JSON.stringify(hashes));
-  const previous = Array.isArray(saved) ? new Set<unknown>(saved) : null;
-  const selected = entries.filter((entry) =>
-    previous
-      ? previous.has(entry)
-      : !entry.endsWith("/") &&
-        !/^(?:\.env(?:\..*)?|\.envrc(?:\.local)?|.*\.xcconfig)$/u.test(
-          entry.split("/").at(-1) ?? ""
-        )
+  return projects.flatMap(
+    (project) =>
+      project?.workspaces.map((workspace) => ({
+        ...workspace,
+        projectHue: projectHue(project.root),
+        projectRoot: project.root,
+      })) ?? []
   );
-  return { command, entries, hashes, review, selected, suggestions };
 };
 
-const verifyChoice = async (
-  root: string,
-  choice: {
-    command: string;
-    selected: string[];
-    hashes: Record<string, string>;
-  }
+export const activateDiscoveredWorkspace = async (
+  candidate: string,
+  profile?: string
 ): Promise<void> => {
-  if (choice.command.length > 32_768) {
-    throw new Error("Setup command is too long");
+  const inventory = await workspaceStatuses(profile);
+  if (!inventory.some((workspace) => workspace.path === candidate)) {
+    throw new TypeError("Workspace is not in a discovered Project");
   }
-  const [entries, { hashes }] = await Promise.all([
-    ignoredWorkspaceFiles(root),
-    projectSetupInputs(root),
-  ]);
-  if (
-    JSON.stringify(hashes) !== JSON.stringify(choice.hashes) ||
-    choice.selected.some((entry) => !entries.includes(entry))
-  ) {
-    throw new Error(
-      "Project inputs changed while reviewing; reopen Project Settings"
-    );
-  }
-};
-
-export const saveProject = async (
-  root: string,
-  choice: {
-    command: string;
-    selected: string[];
-    hashes: Record<string, string>;
-  }
-): Promise<void> => {
-  await verifyChoice(root, choice);
-  await updateWorkspaceSetting(root, SETUP_KEY, {
-    approvedCommandHash: setupCommandHash(choice.command),
-    command: choice.command,
-    inputHashes: choice.hashes,
-  });
-  await updateWorkspaceSetting(root, COPY_KEY, choice.selected);
+  await activateWorkspace(candidate, profile);
 };
 
 export const projectIssues = async (
@@ -167,11 +107,7 @@ export const projectCreate = async (
   root: string,
   name: string,
   sourceRef: string | undefined,
-  choice: {
-    command: string;
-    selected: string[];
-    hashes: Record<string, string>;
-  },
+  choice: ProjectSetupChoice,
   profile?: string
 ): Promise<{ path: string; warnings: string[] }> => {
   const branch = name.trim().toLowerCase().replaceAll(/\s+/gu, "-");
@@ -184,7 +120,7 @@ export const projectCreate = async (
       throw new Error("Source branch is no longer available");
     }
   }
-  await verifyChoice(root, choice);
+  await verifyProjectSetup(root, choice);
   const workspace = await createGitWorkspace(root, branch, sourceRef);
   const warnings: string[] = [];
   try {

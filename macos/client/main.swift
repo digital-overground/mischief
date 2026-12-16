@@ -98,7 +98,7 @@ private func startBackgroundHost(_ host: URL) throws {
     }
     try files.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
     var hostEnvironment: [String: String] = [:]
-    for name in ["MISCHIEF_HOST_PROFILE", "MISCHIEF_HOST_SOCKET", "MISCHIEF_PROFILE_DB"] {
+    for name in ["MISCHIEF_HOST_PROFILE", "MISCHIEF_HOST_SOCKET", "MISCHIEF_PROFILE_DB", "MISCHIEF_DISABLE_THREAD_NOTIFICATIONS"] {
         if let value = environment[name] { hostEnvironment[name] = value }
     }
     let job: [String: Any] = [
@@ -148,16 +148,12 @@ private struct HostMessage: Decodable {
     let view: String?
     let workspaces: [LibraryWorkspace]?
     let attention: Int?
-    let workspace: String?
     let path: String?
-    let threadId: String?
     let message: String?
     let features: [String]?
 }
 
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
-    private let toolbarItems: [NSToolbarItem.Identifier] = [.flexibleSpace, .init("Attention")]
-    private let attentionLabel = NSTextField(labelWithString: "")
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
     private let backgroundSmoke = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--smoke-") }
     private let devClientAssets = ProcessInfo.processInfo.environment["MISCHIEF_CLIENT_ASSETS"].flatMap { path in
         path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath() : nil
@@ -170,13 +166,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     private var host: FileHandle?
     private var hostFeatures = Set<String>()
     private var hostAttempt = UUID()
+    private var hostConnecting = false
+    private var hostError: String?
     private var installedHost: URL?
     private var pid: Int?
     private var badge = 0
     private var view = "home"
     private var permission = "checking"
     private var library: HostMessage?
-    private var pendingSelection: (String, String)?
+    private var pendingSelection: String?
+    private var pendingSettings = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(backgroundSmoke ? .accessory : .regular)
@@ -189,8 +188,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             reload.target = self
             app.submenu?.addItem(reload)
         }
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showAppSettings), keyEquivalent: ",")
+        settings.target = self
+        app.submenu?.addItem(settings)
+        app.submenu?.addItem(.separator())
         app.submenu?.addItem(withTitle: "Quit Mischief", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(app)
+        let edit = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.submenu = editMenu
+        menu.addItem(edit)
         NSApp.mainMenu = menu
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().getNotificationSettings { settings in
@@ -201,10 +212,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         }
         do {
             let installed = try installHost()
-            try startBackgroundHost(installed)
             installedHost = installed
+            try startBackgroundHost(installed)
         } catch {
-            permission = "Background Host failed: \(error.localizedDescription)"
+            hostError = "Background Host failed: \(error.localizedDescription)"
         }
         openWindow()
         let arguments = ProcessInfo.processInfo.arguments
@@ -215,8 +226,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NSApp.terminate(nil) }
         }
         if arguments.contains("--smoke-close") {
+            let settings = NSApp.mainMenu?.items.first?.submenu?.item(withTitle: "Settings…")
+            precondition(settings?.action == #selector(showAppSettings) && settings?.keyEquivalent == "," && settings?.keyEquivalentModifierMask == .command, "Missing Settings Command-comma")
+            let paste = NSApp.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Paste")
+            precondition(paste?.action == #selector(NSText.paste(_:)) && paste?.keyEquivalent == "v" && paste?.keyEquivalentModifierMask == .command && paste?.target == nil, "Missing responder-chain Command-V")
+            precondition(sourceLine("L87") == 87 && sourceLine("L564-L572") == 564 && sourceLine("L32-36") == 32)
+            precondition(sourceLine("L0") == nil && sourceLine("L87x") == nil)
             guard let window, let webView else { fatalError("Diagnostic window did not open") }
-            precondition(window.toolbar?.items.map(\.itemIdentifier) == toolbarItems, "Native toolbar items are missing")
             precondition(webView.convert(webView.bounds, to: nil).maxY <= window.contentLayoutRect.maxY, "Web content overlaps the native title bar")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 guard let window = self.window else { fatalError("Diagnostic window did not open") }
@@ -236,6 +252,34 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         openWindow()
         return true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.last,
+              url.scheme == "mischief-thread", url.host == "open",
+              url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil, url.path.hasPrefix("/") else { return }
+        let threadId = String(url.path.dropFirst())
+        guard UUID(uuidString: threadId) != nil else { return }
+        revealThread(threadId)
+    }
+
+    @objc private func showAppSettings() {
+        pendingSettings = true
+        openWindow()
+        updateSettings()
+    }
+
+    private func updateSettings() {
+        guard pendingSettings, let webView, !webView.isLoading else { return }
+        webView.evaluateJavaScript("if (window.openMischiefSettings) window.openMischiefSettings(); else window.pendingMischiefSettings = true", completionHandler: nil)
+        pendingSettings = false
+    }
+
+    private func revealThread(_ threadId: String) {
+        pendingSelection = threadId
+        openWindow()
+        updateSelection()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -277,8 +321,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "Mischief"
             window.titlebarAppearsTransparent = true
-            window.toolbarStyle = .unifiedCompact
-            window.toolbar = makeToolbar()
             window.appearance = NSAppearance(named: .darkAqua)
             window.minSize = NSSize(width: 900, height: 600)
             window.isReleasedWhenClosed = false
@@ -316,33 +358,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         return NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255, green: CGFloat((value >> 8) & 255) / 255, blue: CGFloat(value & 255) / 255, alpha: 1)
     }
 
-    private func makeToolbar() -> NSToolbar {
-        attentionLabel.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
-        attentionLabel.textColor = themeColor("warning", fallback: .systemOrange)
-        attentionLabel.stringValue = "\(badge) NEED ATTENTION"
-        let toolbar = NSToolbar(identifier: "MischiefToolbar")
-        toolbar.delegate = self
-        return toolbar
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard identifier.rawValue == "Attention" else { return nil }
-        let item = NSToolbarItem(itemIdentifier: identifier)
-        item.label = "Attention"
-        item.view = attentionLabel
-        return item
-    }
-
     private func restartHost() {
-        guard host == nil, let installedHost else { return }
+        guard host == nil, !hostConnecting else { return }
         do {
-            try startBackgroundHost(installedHost)
+            let installed = try installedHost ?? installHost()
+            installedHost = installed
+            try startBackgroundHost(installed)
             startHost()
         } catch {
-            permission = "Background Host failed: \(error.localizedDescription)"
+            hostError = "Background Host failed: \(error.localizedDescription)"
             updatePage()
         }
     }
@@ -426,6 +450,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         updatePage()
         updateLibrary()
         updateSelection()
+        updateSettings()
         if ProcessInfo.processInfo.arguments.contains("--smoke-thread"),
            let scriptPath = ProcessInfo.processInfo.environment["MISCHIEF_THREAD_SMOKE_SCRIPT"] {
             do {
@@ -451,7 +476,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         case "ready":
             // Reconnect only the client so snapshots and pending interactions reach the mounted page.
             if let host { hostDisconnected(host) }
-            if installedHost != nil { startHost() }
+            if installedHost != nil { startHost() } else { updatePage() }
+        case "copyTranscriptText":
+            guard message.frameInfo.isMainFrame, message.webView === webView else { return }
+            copyTranscriptText(body)
         case "rememberClientView":
             guard message.frameInfo.isMainFrame, !backgroundSmoke else { return }
             var state: [String: Any] = [:]
@@ -464,6 +492,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             UserDefaults.standard.set(state, forKey: "MischiefClientView")
         case "restart":
             restartHost()
+        case "reconnect":
+            startHost()
         case "notify", "refresh":
             send(["type": "command", "action": action])
         case "addWorkspace":
@@ -481,10 +511,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             guard let project = body["project"] as? String,
                   library?.workspaces?.contains(where: { $0.projectRoot == project }) == true else { return }
             send(body)
-        case "agentStatus":
+        case "agentStatus", "appSettings", "setAppSetting":
             send(body)
         case "workspaceStatus":
             guard hostFeatures.contains("projects") else { unsupportedHostAction(body); return }
+            send(body)
+        case "workspaceActivateDiscovered":
+            guard hostFeatures.contains(action) else { unsupportedHostAction(body); return }
             send(body)
         case "agentInstall":
             guard let agentId = body["agentId"] as? String,
@@ -508,15 +541,23 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         case "threadTranscript", "threadLoad", "threadPrompt", "threadCancel", "threadRetry", "threadRename", "threadRemove", "threadSetConfig", "acpRespondPermission", "acpRespondElicitation":
             guard let threadId = body["threadId"] as? String,
                   UUID(uuidString: threadId) != nil else { return }
-            send(body)
+            if action == "threadPrompt" || action == "threadRetry" {
+                var request = body
+                request["client"] = "macos"
+                send(request)
+            } else {
+                send(body)
+            }
         case "openFile":
             guard let path = body["path"] as? String,
                   let workspace = body["workspace"] as? String else { return }
-            openFile(path, in: workspace)
+            openFile(path, in: workspace, line: body["line"] as? Int)
         case "openTranscriptLink":
             guard let href = body["href"] as? String,
                   let workspace = body["workspace"] as? String else { return }
-            openFile(href.components(separatedBy: "#").first ?? href, in: workspace)
+            let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let path = parts.first, !path.isEmpty else { return }
+            openFile(String(path), in: workspace, line: parts.count == 2 ? sourceLine(parts[1]) : nil)
         case "openWorkspace", "openThread":
             guard let path = body["path"] as? String, library?.workspaces?.contains(where: { $0.path == path }) == true else { return }
             if action == "openThread" {
@@ -530,9 +571,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     }
 
     private func startHost() {
-        guard host == nil else { return }
+        guard host == nil, !hostConnecting else { return }
         let attempt = UUID()
         hostAttempt = attempt
+        hostConnecting = true
+        hostError = nil
         pid = nil
         let socketPath = ProcessInfo.processInfo.environment["MISCHIEF_HOST_SOCKET"] ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Mischief/host.sock").path
@@ -551,11 +594,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
                     return
                 }
                 guard let connection else {
-                    self.permission = "Background Host did not start"
+                    self.hostConnecting = false
+                    self.hostError = "Could not connect to the background Host."
                     self.updatePage()
                     return
                 }
                 self.attachHost(connection)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    guard let self, self.hostAttempt == attempt, self.hostConnecting else { return }
+                    self.hostError = "The background Host did not respond."
+                    self.hostDisconnected(connection)
+                }
             }
         }
         updatePage()
@@ -595,6 +644,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         try? connection.close()
         host = nil
         hostFeatures = []
+        hostConnecting = false
         pid = nil
         badge = 0
         NSApp.dockTile.badgeLabel = nil
@@ -608,6 +658,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         case "state":
             guard host != nil, let pid = message.pid, pid > 0, let badge = message.badge, badge >= 0,
                   let view = message.view, ["home", "diagnostic"].contains(view) else { return }
+            hostConnecting = false
+            hostError = nil
             self.pid = pid
             self.badge = badge
             self.view = view
@@ -626,17 +678,34 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
             NSWorkspace.shared.open([URL(fileURLWithPath: workspace.path)], withApplicationAt: code, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                 if let error { NSLog("Could not open VS Code: %@", error.localizedDescription) }
             }
-        case "attention":
-            guard let workspace = message.workspace, let threadId = message.threadId,
-                  library?.workspaces?.contains(where: { $0.path == workspace && $0.threads.contains(where: { $0.id == threadId }) }) == true else { return }
-            requestNotification(workspace: workspace, threadId: threadId)
         case "notify":
             guard message.view == "diagnostic" else { return }
             requestNotification()
         case "error":
-            permission = message.message ?? "Background Host rejected the connection"
-            updatePage()
+            if pid == nil {
+                hostError = message.message ?? "Background Host rejected the connection."
+                updatePage()
+            }
         default: break
+        }
+    }
+
+    private func copyTranscriptText(_ body: [String: Any]) {
+        guard let requestId = body["requestId"] as? String, requestId.count <= 128 else { return }
+        var result: [String: Any] = ["type": "result", "requestId": requestId]
+        if let text = body["text"] as? String, !text.isEmpty, text.utf8.count <= 1_048_576 {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            if pasteboard.setString(text, forType: .string) {
+                result["value"] = true
+            } else {
+                result["error"] = "Could not write to the system clipboard"
+            }
+        } else {
+            result["error"] = "Invalid clipboard text"
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: result) {
+            forwardHostMessage(data)
         }
     }
 
@@ -666,7 +735,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         }
     }
 
-    private func openFile(_ requestedPath: String, in workspace: String) {
+    private func sourceLine(_ fragment: Substring) -> Int? {
+        guard fragment.range(of: #"\AL[1-9][0-9]*(?:-L?[1-9][0-9]*)?\z"#, options: .regularExpression) != nil else { return nil }
+        return Int(fragment.dropFirst().prefix(while: { $0 != "-" }))
+    }
+
+    private func openFile(_ requestedPath: String, in workspace: String, line: Int?) {
         guard library?.workspaces?.contains(where: { $0.path == workspace }) == true,
               requestedPath.count <= 32_768,
               let decoded = requestedPath.removingPercentEncoding else { return }
@@ -677,6 +751,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         let candidate = requested.resolvingSymlinksInPath().standardizedFileURL
         guard candidate.path == root.path || candidate.path.hasPrefix(root.path + "/"),
               FileManager.default.fileExists(atPath: candidate.path) else { return }
+        if let line, line > 0,
+           let app = NSWorkspace.shared.urlForApplication(toOpen: candidate),
+           Bundle(url: app)?.bundleIdentifier == "com.apple.dt.Xcode" {
+            let xed = Process()
+            xed.executableURL = app.appendingPathComponent("Contents/Developer/usr/bin/xed")
+            xed.arguments = ["--line", String(line), candidate.path]
+            xed.terminationHandler = { process in
+                if process.terminationStatus != 0 {
+                    DispatchQueue.main.async { NSWorkspace.shared.open(candidate) }
+                }
+            }
+            if (try? xed.run()) != nil { return }
+        }
         NSWorkspace.shared.open(candidate)
     }
 
@@ -686,9 +773,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     }
 
     private func updatePage() {
-        attentionLabel.stringValue = "\(badge) NEED ATTENTION"
         guard let webView else { return }
-        let state: [String: Any] = ["type": "state", "host": pid == nil ? "stopped" : "running", "pid": pid as Any? ?? NSNull(), "badge": badge, "view": view, "permission": permission]
+        let status = hostConnecting ? "connecting" : (pid == nil ? "stopped" : "running")
+        let state: [String: Any] = ["type": "state", "host": status, "hostError": hostError as Any? ?? NSNull(), "pid": pid as Any? ?? NSNull(), "badge": badge, "view": view, "permission": permission]
         guard let data = try? JSONSerialization.data(withJSONObject: state), let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.receiveDiagnostic?.(\(json))", completionHandler: nil)
     }
@@ -705,8 +792,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
     }
 
     private func updateSelection() {
-        guard let webView, let (workspace, threadId) = pendingSelection else { return }
-        webView.evaluateJavaScript("window.pendingThreadId = \(jsonString(threadId)); window.selectThread?.(\(jsonString(workspace)), \(jsonString(threadId)))", completionHandler: nil)
+        guard let webView, let threadId = pendingSelection, !webView.isLoading else { return }
+        let id = jsonString(threadId)
+        webView.evaluateJavaScript("if (window.selectThread) window.selectThread(\(id)); else window.pendingThreadId = \(id)", completionHandler: nil)
         pendingSelection = nil
     }
 
@@ -719,7 +807,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         let probe = """
             window.libraryReady === true &&
             getComputedStyle(document.body).fontFamily.includes('IBM Plex Sans') &&
-            getComputedStyle(document.querySelector('#workspace-header-trigger')).fontFamily.includes('Lilex') &&
+            getComputedStyle(document.querySelector('#workspace-title')).fontFamily.includes('Lilex') &&
             document.fonts.check('13px "IBM Plex Sans"') &&
             document.fonts.check('11px "Lilex"')
             """
@@ -737,7 +825,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
         }
     }
 
-    private func requestNotification(workspace: String? = nil, threadId: String? = nil) {
+    private func requestNotification() {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
             DispatchQueue.main.async {
@@ -745,14 +833,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
                 self.updatePage()
                 guard granted else { return }
                 let content = UNMutableNotificationContent()
-                let target = self.library?.workspaces?.first(where: { $0.path == workspace })
-                content.title = target?.threads.first(where: { $0.id == threadId })?.name ?? "Mischief diagnostic"
-                content.body = target == nil ? "Open the diagnostic view" : "Thread needs attention in \(target?.name ?? "Workspace")"
-                if let workspace, let threadId {
-                    content.userInfo = ["workspace": workspace, "threadId": threadId]
-                } else {
-                    content.userInfo = ["view": "diagnostic"]
-                }
+                content.title = "Mischief diagnostic"
+                content.body = "Open the diagnostic view"
+                content.userInfo = ["view": "diagnostic"]
                 center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
                     if let error { NSLog("Notification failed: %@", error.localizedDescription) }
                 }
@@ -771,9 +854,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDel
                 self.openWindow()
                 self.send(["type": "command", "action": "navigate", "view": "diagnostic"])
             } else if let workspace = info["workspace"] as? String, let threadId = info["threadId"] as? String {
-                self.pendingSelection = (workspace, threadId)
-                self.openWindow()
-                self.updateSelection()
+                self.revealThread(threadId)
                 if self.library?.workspaces?.contains(where: { $0.path == workspace && $0.threads.contains(where: { $0.id == threadId }) }) == true {
                     self.send(["type": "command", "action": "openThread", "path": workspace, "threadId": threadId])
                 }

@@ -5,6 +5,7 @@
   "scripts": {
     "build": "bash build.sh",
     "build:client": "bash build-client.sh",
+    "preview:workspaces": "bash client/preview-workspaces.sh",
     "test": "vitest run --maxWorkers=2",
     "typecheck": "tsc --noEmit",
     "format": "oxfmt -c ../vscode-extension/oxfmt.config.ts host/*.ts host/test/*.ts host/test/*.js client/*.tsx client/*.css client/*.html package.json README.md",

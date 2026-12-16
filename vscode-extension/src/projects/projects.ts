@@ -36,11 +36,13 @@ export interface Workspace {
   ahead: number;
   behind: number;
   current: boolean;
+  projectRoot?: string;
 }
 
 export interface ProjectsSnapshot {
   navigation: {
     workspaces: Workspace[];
+    inventory?: Workspace[];
     current?: { workspace: Workspace; projectRoot?: string };
   };
 }
@@ -260,6 +262,19 @@ export class Projects {
     const active = this.database
       .snapshot()
       .workspaces.filter((workspace) => workspace.status === "active");
+    const roots = new Set(
+      active.flatMap(({ projectRoot }) =>
+        isNonEmpty(projectRoot) ? [projectRoot] : []
+      )
+    );
+    const discovered = new Map(
+      await Promise.all(
+        [...roots].map(async (root) => {
+          const project = await discoverGitProject(root);
+          return [root, project?.root === root ? project : undefined] as const;
+        })
+      )
+    );
     const inspected = await Promise.all(
       active.map(async (record) => {
         const { projectRoot } = record;
@@ -270,7 +285,7 @@ export class Projects {
             return null;
           }
         }
-        const project = await discoverGitProject(record.path);
+        const project = discovered.get(projectRoot);
         const workspace = project?.workspaces.find(
           (candidate) => candidate.path === record.path
         );
@@ -323,6 +338,18 @@ export class Projects {
       : undefined;
     return {
       navigation: {
+        inventory: [
+          ...[...discovered.values()].flatMap(
+            (project) =>
+              project?.workspaces.map((item) => ({
+                ...item,
+                current: workspace?.path === item.path,
+                name: path.basename(item.path),
+                projectRoot: project.root,
+              })) ?? []
+          ),
+          ...ungrouped,
+        ],
         workspaces,
         ...(workspace
           ? {

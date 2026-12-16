@@ -472,6 +472,60 @@ describe("threads module", () => {
     ]);
   });
 
+  test.each(["early", "late"])(
+    "reveals a Thread requested before Workspace startup with a %s Host snapshot",
+    async (timing) => {
+      const id = "10000000-0000-4000-8000-000000000001";
+      await database.apply({
+        focusRequest: "10000000-0000-4000-8000-000000000002",
+        threadId: id,
+        type: "selectThread",
+        workspace: "/workspace",
+      });
+      const createdAt = "2026-09-11T12:00:00.000Z";
+      const event: HostEvent = {
+        threads: [
+          {
+            agentId: "magpi-acp",
+            createdAt,
+            id,
+            name: "From notification",
+            owner: "host",
+            sessionId: "session-1",
+            status: "idle",
+            updatedAt: createdAt,
+            workspace: "/workspace",
+          },
+        ],
+        type: "threads",
+      };
+      let receive: ((event: HostEvent) => void) | undefined;
+      const threads = new Threads(
+        database,
+        new FakeAgent().factory,
+        "magpi-acp",
+        {
+          onEvent: (listener) => {
+            receive = listener;
+            return vi.fn<() => void>();
+          },
+        }
+      );
+      instances.push(threads);
+      const changes = vi.fn<(change?: ThreadsChange) => void>();
+      threads.onChange(changes);
+      if (timing === "early") {
+        receive?.(event);
+      }
+      await threads.openWorkspace("/workspace");
+      receive?.(event);
+      await vi.waitFor(() => {
+        expect(threads.snapshot().selected?.id).toBe(id);
+        expect(changes).toHaveBeenCalledWith({ type: "remoteSelection" });
+      });
+    }
+  );
+
   test("remote selection is restored only by the owning Workspace", async () => {
     const remoteDatabase = await ProfileDatabase.open({
       currentWorkspace: "/remote",

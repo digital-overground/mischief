@@ -13,11 +13,13 @@ import {
   CONTROLLED_TEXT_INSERTION_COMMAND,
   getNearestEditorFromDOMNode,
 } from "lexical";
+import MarkdownIt from "markdown-it";
 import { act } from "react";
 // @vitest-environment jsdom
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { installTranscriptHighlighting } from "../../../shared/webview/transcript/highlight";
 import type { AgentId } from "../agents/update";
 import { isDefined } from "../present";
 import { projectsFixture } from "../projects/projects-fixture";
@@ -188,6 +190,41 @@ describe("React webview", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  test("renders Mermaid transcript fences as images and keeps unsupported diagrams as code", async () => {
+    const unmount = await renderApp();
+    const state = threadState("diagram", []);
+    if (!state.threads.selected) {
+      throw new Error("Missing selected Thread");
+    }
+    const markdown = new MarkdownIt({ html: false });
+    await installTranscriptHighlighting(markdown);
+    const text =
+      "```mermaid\nflowchart TD\nA[Start] --> B[Done]\n```\n\n```mermaid\nnot a diagram\n```";
+    state.threads.selected.items = [
+      {
+        html: markdown.render(text),
+        id: "diagram-message",
+        kind: "assistant",
+        text,
+      },
+    ];
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data: state }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.dynamicImportSettled();
+    });
+    const diagram = document.querySelector<HTMLImageElement>(
+      'img[alt="Mermaid diagram"]'
+    );
+    expect(diagram?.src).toMatch(/^data:image\/svg\+xml,/u);
+    expect(document.querySelector("code.language-mermaid")?.textContent).toBe(
+      "not a diagram\n"
+    );
+    await unmount();
   });
 
   test("requests older Host pages when the Thread is scrolled to the top", async () => {
@@ -878,9 +915,9 @@ describe("React webview", () => {
       defaultAgent: "Choose each time",
       defaultChecked: true,
       description:
-        "Automatically assigns colors from the active theme to Workspace windows that do not already define them.",
+        "Use a consistent color for each Project in the sidebar and in new VS Code Workspace windows. Existing window colors are preserved.",
       open: true,
-      title: "Assign Workspace window colors",
+      title: "Project colors",
       todoChecked: true,
     });
 
@@ -1507,6 +1544,93 @@ describe("React webview", () => {
     await unmount();
   });
 
+  test("keeps other Projects and worktrees in the Workspace browser, not the sidebar", async () => {
+    const unmount = await renderApp();
+    const projectRoot = "/repo";
+    const primary = {
+      ...workspaceSummary("repo", true),
+      branch: "dev",
+      projectRoot,
+    };
+    const linked = { ...workspaceSummary("review"), linked: true, projectRoot };
+    const empty = { ...workspaceSummary("empty"), linked: true, projectRoot };
+    const other = { ...workspaceSummary("other"), projectRoot: "/other" };
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent<HostToWebviewMessage>("message", {
+          data: {
+            font: "Test Mono",
+            projects: {
+              navigation: {
+                current: { projectRoot, workspace: primary },
+                inventory: [primary, linked, empty, other],
+                workspaces: [primary, other],
+              },
+            },
+            threads: {
+              threads: [
+                threadSummary("repo-thread", "Repo Thread", primary.path),
+              ],
+            },
+            type: "state",
+          },
+        })
+      );
+    });
+    expect({
+      threads: [
+        ...document.querySelectorAll("#navigator-list .thread-row .name"),
+      ].map((name) => name.textContent),
+      workspaces: [
+        ...document.querySelectorAll("#navigator-list .workspace-open .name"),
+      ].map((name) => name.textContent),
+    }).toStrictEqual({ threads: ["Repo Thread"], workspaces: ["dev"] });
+    toggleProjectsMenu();
+    expect(
+      [
+        ...document.querySelectorAll(
+          "#navigator-flyout-list .workspace-project h3"
+        ),
+      ].map((heading) => heading.textContent?.trim())
+    ).toStrictEqual(["other", "repo"]);
+    const project = document.querySelector(
+      '#navigator-flyout-list .workspace-project:has(h3[title="/repo"])'
+    );
+    expect(
+      [
+        ...(project?.querySelectorAll(
+          '[data-selected-workspace="true"] .workspace-open'
+        ) ?? []),
+      ].map((item) => item.textContent)
+    ).toStrictEqual(["devPrimary"]);
+    const folded = project?.querySelector("details");
+    expect({
+      names: [...(folded?.querySelectorAll(".workspace-open .name") ?? [])].map(
+        (name) => name.textContent
+      ),
+      open: folded?.open,
+      summary: folded?.querySelector("summary")?.textContent,
+    }).toStrictEqual({
+      names: ["review", "empty"],
+      open: false,
+      summary: "2 discovered worktrees",
+    });
+    const thread = project?.querySelector<HTMLButtonElement>(
+      ".thread-row .row-open"
+    );
+    if (thread?.textContent?.includes("Repo Thread") !== true) {
+      throw new Error("Missing Repo Thread");
+    }
+    act(() => {
+      thread.click();
+    });
+    expect(postMessage).toHaveBeenLastCalledWith({
+      id: "repo-thread",
+      type: "selectThread",
+    });
+    await unmount();
+  });
+
   test("shows one alphabetical Workspace list without Project grouping", async () => {
     const unmount = await renderApp();
     act(() => {
@@ -1714,9 +1838,6 @@ describe("React webview", () => {
                   ...threadSummary("alpha-thread", "Alpha Thread", "/alpha"),
                   indicator: "active" as const,
                 },
-                threadSummary("linked-thread", "Linked Thread", "/linked"),
-                threadSummary("beta-thread", "Beta Thread", "/beta"),
-                threadSummary("loose-thread", "Loose Thread", "/loose"),
               ],
             },
             type: "state",
@@ -1776,12 +1897,7 @@ describe("React webview", () => {
       remoteMenus: 0,
       sameListControl: true,
       statusIcons: 1,
-      threadRows: [
-        "Alpha Thread",
-        "Beta Thread",
-        "Linked Thread",
-        "Loose Thread",
-      ],
+      threadRows: ["Alpha Thread"],
       toggles: 0,
     });
     postMessage.mockClear();
@@ -1796,22 +1912,6 @@ describe("React webview", () => {
     });
     expect(postMessage).toHaveBeenLastCalledWith({
       id: "alpha-thread",
-      type: "selectThread",
-    });
-    toggleProjectsMenu();
-    const remoteThread = [
-      ...document.querySelectorAll<HTMLButtonElement>(
-        "#navigator-flyout-list .thread-row .row-open"
-      ),
-    ].find((item) => item.textContent?.includes("Beta Thread"));
-    if (!remoteThread) {
-      throw new Error("Missing remote Thread item");
-    }
-    act(() => {
-      remoteThread.click();
-    });
-    expect(postMessage).toHaveBeenLastCalledWith({
-      id: "beta-thread",
       type: "selectThread",
     });
     toggleProjectsMenu();
@@ -1912,7 +2012,7 @@ describe("React webview", () => {
     await unmount();
   });
 
-  test("shows the Workspace header attention rollup across Workspaces", async () => {
+  test("shows the current Workspace's Thread attention in the header", async () => {
     const unmount = await renderApp();
     const sendState = (
       needsAttention: boolean,
@@ -1928,7 +2028,11 @@ describe("React webview", () => {
                 threads: [
                   threadSummary("idle", "Idle", "/current"),
                   {
-                    ...threadSummary("remote", "Remote", "/remote"),
+                    ...threadSummary(
+                      "attention",
+                      "Needs attention",
+                      "/current"
+                    ),
                     indicator,
                     needsAttention,
                   },
@@ -3139,7 +3243,7 @@ describe("React webview", () => {
     }
     state.threads.selected.items = [
       {
-        html: "<p>Changed <code>src/view.ts:3</code></p>",
+        html: '<p>Changed <code>src/view.ts:3</code> and <a href="Sources/Game/EditScorecard.swift#L87"><code>EditScorecard.swift:87</code></a></p>',
         id: "assistant",
         kind: "assistant",
       },
@@ -3149,18 +3253,25 @@ describe("React webview", () => {
     });
     postMessage.mockClear();
 
-    const link = document.querySelector<HTMLAnchorElement>("#transcript a");
-    if (!link) {
-      throw new Error("Missing transcript file link");
+    const refs = [...document.querySelectorAll("#transcript code")];
+    for (const ref of refs) {
+      const click = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        ref.dispatchEvent(click);
+      });
+      expect(click.defaultPrevented).toBeTruthy();
     }
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    act(() => {
-      link.dispatchEvent(click);
-    });
 
-    expect(click.defaultPrevented).toBeTruthy();
-    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+    expect(postMessage).toHaveBeenCalledTimes(2);
+    expect(postMessage).toHaveBeenNthCalledWith(1, {
       href: "src/view.ts#L3",
+      type: "openTranscriptLink",
+    });
+    expect(postMessage).toHaveBeenNthCalledWith(2, {
+      href: "Sources/Game/EditScorecard.swift#L87",
       type: "openTranscriptLink",
     });
     await unmount();
@@ -3429,6 +3540,93 @@ describe("React webview", () => {
         (entry) => entry.textContent
       ),
     }).toStrictEqual({ count: 210, first: ["Updated first"] });
+    await unmount();
+  });
+
+  test("shows a floating jump control when scrolled up and resumes following new messages", async () => {
+    const unmount = await renderApp();
+    const state = threadState("selected", []);
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data: state }));
+    });
+    const chat = document.querySelector<HTMLDivElement>("#chat");
+    if (!chat) {
+      throw new Error("Missing transcript");
+    }
+    let height = 1200;
+    Object.defineProperties(chat, {
+      clientHeight: { value: 300 },
+      scrollHeight: { get: () => height },
+    });
+    const jump = () =>
+      chat.parentElement?.querySelector<HTMLButtonElement>(
+        ":scope > button.transcript-jump-latest"
+      ) ?? null;
+    expect(jump()).toBeNull();
+    act(() => {
+      chat.scrollTop = 300;
+      chat.dispatchEvent(new Event("scroll"));
+    });
+    const control = jump();
+    expect(control?.textContent).toContain("Jump to latest message");
+    act(() => {
+      control?.click();
+    });
+    expect(chat.scrollTop).toBe(1200);
+    expect(jump()).toBeNull();
+    height = 1400;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            item: { id: "tail", kind: "assistant", text: "New message" },
+            streaming: true,
+            threadId: "selected",
+            type: "transcript",
+          } satisfies HostToWebviewMessage,
+        })
+      );
+    });
+    expect(chat.scrollTop).toBe(1400);
+    await unmount();
+  });
+
+  test("revealing the same Thread scrolls to the latest message once", async () => {
+    const unmount = await renderApp();
+    const state = threadState("selected", []);
+    const send = (revealLatest?: number): void => {
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", { data: { ...state, revealLatest } })
+        );
+      });
+    };
+    send();
+    const chat = document.querySelector<HTMLDivElement>("#chat");
+    if (!chat || !state.threads.selected) {
+      throw new Error("Missing selected Thread");
+    }
+    Object.defineProperties(chat, {
+      clientHeight: { value: 300 },
+      scrollHeight: { value: 1200 },
+    });
+    const scrollUp = (): void => {
+      act(() => {
+        chat.scrollTop = 300;
+        chat.dispatchEvent(new Event("scroll"));
+      });
+    };
+    scrollUp();
+    state.threads.selected.items = [
+      { id: "latest", kind: "assistant", text: "Finished" },
+    ];
+    send();
+    expect(chat.scrollTop).toBe(300);
+    send(1);
+    expect(chat.scrollTop).toBe(1200);
+    scrollUp();
+    send(1);
+    expect(chat.scrollTop).toBe(300);
     await unmount();
   });
 
@@ -4032,43 +4230,53 @@ describe("React webview", () => {
     await unmount();
   });
 
-  test("copies and clears highlighted transcript text when selection ends", async () => {
-    const unmount = await renderApp();
-    const state = threadState("selected", []);
-    if (state.type !== "state" || !state.threads.selected) {
-      throw new Error("Missing selected Thread");
-    }
-    state.threads.selected.items = [
-      { id: "assistant", kind: "assistant", text: "Copy this" },
-    ];
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", { data: state }));
-    });
-    const body = document.querySelector<HTMLElement>("#transcript .body");
-    const selection = window.getSelection();
-    if (!body || !selection) {
-      throw new Error("Missing transcript selection");
-    }
-    const range = document.createRange();
-    range.selectNodeContents(body);
-    selection.removeAllRanges();
-    selection.addRange(range);
-
-    await act(async () => {
-      body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      // Browser finalizes selection after mouseup handlers.
+  test.each([true, false])(
+    "only clears highlighted text and reports copied when the clipboard write succeeds (%s)",
+    async (accepted) => {
+      const unmount = await renderApp();
+      const state = threadState("selected", []);
+      if (state.type !== "state" || !state.threads.selected) {
+        throw new Error("Missing selected Thread");
+      }
+      state.threads.selected.items = [
+        { id: "assistant", kind: "assistant", text: "Copy this" },
+      ];
+      act(() => {
+        window.dispatchEvent(new MessageEvent("message", { data: state }));
+      });
+      const body = document.querySelector<HTMLElement>("#transcript .body");
+      const selection = window.getSelection();
+      if (!body || !selection) {
+        throw new Error("Missing transcript selection");
+      }
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      selection.removeAllRanges();
       selection.addRange(range);
-      await Promise.resolve();
-    });
+      const clear = vi.spyOn(selection, "removeAllRanges");
+      const selectionText = vi
+        .spyOn(selection, "toString")
+        .mockReturnValue("Copy this");
+      if (!accepted) {
+        writeText.mockRejectedValueOnce(new Error("Clipboard unavailable"));
+      }
 
-    expect(writeText).toHaveBeenCalledExactlyOnceWith("Copy this");
-    expect(document.querySelector(".toast")?.textContent).toBe(
-      "copied to clipboard"
-    );
-    void act(() => vi.advanceTimersByTime(1));
-    expect(selection.toString()).toBe("");
-    await unmount();
-  });
+      await act(async () => {
+        body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("Copy this");
+      expect(document.querySelector(".toast")?.textContent).toBe(
+        accepted ? "copied to clipboard" : undefined
+      );
+      void act(() => vi.advanceTimersByTime(1));
+      expect(clear).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      clear.mockRestore();
+      selectionText.mockRestore();
+      await unmount();
+    }
+  );
 
   test("defers worst-case context matching outside the input event", async () => {
     const unmount = await renderApp();

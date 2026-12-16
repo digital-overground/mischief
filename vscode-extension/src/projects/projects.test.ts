@@ -259,6 +259,9 @@ describe("projects module", () => {
     expect(snapshot.navigation.workspaces).toMatchObject([
       { path: await realpath(root) },
     ]);
+    expect(snapshot.navigation.inventory).toMatchObject([
+      { path: await realpath(root), projectRoot: await realpath(root) },
+    ]);
   });
 
   test("refresh does not activate a newly created linked Workspace", async () => {
@@ -275,7 +278,12 @@ describe("projects module", () => {
     await git(root, "worktree", "add", "-b", "later", linked);
 
     const snapshot = await projects.refresh();
+    const primary = await realpath(root);
     expect(snapshot.navigation.workspaces).toHaveLength(1);
+    expect(snapshot.navigation.inventory).toMatchObject([
+      { linked: false, path: primary, projectRoot: primary },
+      { linked: true, path: await realpath(linked), projectRoot: primary },
+    ]);
   });
 
   test("configures and lists validated open GitHub issues for a managed Project", async () => {

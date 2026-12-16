@@ -19,8 +19,13 @@ import {
   translateTranscriptUpdate,
 } from "../../shared/acp/transcript";
 import agentConfig from "../../shared/agents/config.json";
+import type { AgentStatus as ManagedAgentStatus } from "../../shared/agents/status";
+import type { AppSettings } from "../../shared/app-settings";
+import { isAppSettings } from "../../shared/app-settings";
 import { SvgIcon } from "../../shared/icons/icon";
 import { ConfigControl } from "../../shared/webview/config-control";
+import { SettingsPanel } from "../../shared/webview/settings";
+import type { SettingsAction } from "../../shared/webview/settings";
 import { Composer as SharedComposer } from "../../shared/webview/thread/composer";
 import type { ComposerCommand } from "../../shared/webview/thread/composer";
 import { Conversation } from "../../shared/webview/thread/conversation";
@@ -46,6 +51,7 @@ import type {
 } from "../../shared/webview/thread/types";
 import { UsageControl } from "../../shared/webview/thread/usage-control";
 import type { TranscriptAction } from "../../shared/webview/transcript/actions";
+import { installTranscriptHighlighting } from "../../shared/webview/transcript/highlight";
 import type { RenderedTranscriptItem } from "../../shared/webview/transcript/types";
 import { ProjectWorkflows } from "./projects";
 import type { ProjectAction } from "./projects";
@@ -88,6 +94,8 @@ interface Workspace {
 }
 interface GitStatus {
   path: string;
+  projectHue?: number;
+  projectRoot?: string;
   branch?: string;
   linked: boolean;
   changes: number;
@@ -101,7 +109,8 @@ interface Library {
 }
 interface State {
   badge: number;
-  host: "running" | "stopped";
+  host: "connecting" | "running" | "stopped";
+  hostError?: string | null;
   permission: string;
   pid: number | null;
   type: "state";
@@ -138,8 +147,10 @@ declare global {
       };
     };
     receiveDiagnostic: (message: unknown) => void;
-    selectThread: (workspace: string, threadId: string) => void;
+    selectThread: (threadId: string) => void;
     pendingThreadId?: string;
+    openMischiefSettings?: () => void;
+    pendingMischiefSettings?: boolean;
     savedMischiefView?: Record<string, unknown>;
     libraryReady?: boolean;
     pendingLibrary?: Library;
@@ -217,9 +228,17 @@ interface AgentStatus {
   agentId: AgentId;
   version?: string;
 }
+const isProjectHue = (value: unknown): boolean =>
+  value === undefined ||
+  (typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value < 360);
 const isGitStatus = (value: unknown): value is GitStatus =>
   isRecord(value) &&
   typeof value.path === "string" &&
+  (value.projectRoot === undefined || typeof value.projectRoot === "string") &&
+  isProjectHue(value.projectHue) &&
   (value.branch === undefined || typeof value.branch === "string") &&
   typeof value.linked === "boolean" &&
   typeof value.changes === "number" &&
@@ -246,6 +265,28 @@ const isHistoryEntry = (value: unknown): value is HistoryEntry =>
   typeof value.sessionId === "string" &&
   (value.title === undefined || typeof value.title === "string") &&
   (value.updatedAt === undefined || typeof value.updatedAt === "string");
+const historyBatchSize = 10;
+const historyPage = (
+  value: unknown
+): {
+  entries: HistoryEntry[];
+  nextCursor: string | null;
+} => {
+  // Older Hosts return the full array and ignore the pagination flag.
+  const page = Array.isArray(value)
+    ? { entries: value, nextCursor: null }
+    : value;
+  if (
+    !isRecord(page) ||
+    !Array.isArray(page.entries) ||
+    !page.entries.every(isHistoryEntry) ||
+    (page.nextCursor !== null &&
+      (typeof page.nextCursor !== "string" || page.nextCursor.length === 0))
+  ) {
+    throw new Error("Mischief Host returned invalid Thread History");
+  }
+  return { entries: page.entries, nextCursor: page.nextCursor };
+};
 const historyTitle = (entry: HistoryEntry): string => {
   const title = entry.title?.trim() ?? "";
   return title.length > 0 ? title : "Untitled Thread";
@@ -266,7 +307,12 @@ const isLibrary = (value: unknown): value is Library =>
 const isState = (value: unknown): value is State =>
   isRecord(value) &&
   value.type === "state" &&
-  (value.host === "running" || value.host === "stopped") &&
+  (value.host === "connecting" ||
+    value.host === "running" ||
+    value.host === "stopped") &&
+  (value.hostError === undefined ||
+    value.hostError === null ||
+    typeof value.hostError === "string") &&
   (value.pid === null || typeof value.pid === "number") &&
   typeof value.badge === "number" &&
   (value.view === "home" || value.view === "diagnostic") &&
@@ -487,15 +533,170 @@ const Composer = ({
   />
 );
 
+const HostRecovery = ({
+  connecting,
+  error,
+  onSettings,
+}: {
+  connecting: boolean;
+  error?: string | null;
+  onSettings: () => void;
+}): React.JSX.Element => {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+    };
+  }, []);
+  return (
+    <dialog
+      aria-describedby="host-recovery-description"
+      aria-labelledby="host-recovery-title"
+      className="host-connection-message host-recovery"
+      onCancel={(event) => {
+        event.preventDefault();
+      }}
+      ref={ref}
+    >
+      <h2 id="host-recovery-title">Mischief Host unavailable</h2>
+      <p aria-live="polite" id="host-recovery-description">
+        {connecting
+          ? "Connecting to Mischief Host…"
+          : "Mischief needs the Host to open Projects and Threads."}
+      </p>
+      {typeof error === "string" && error.length > 0 ? (
+        <code role="status">{error}</code>
+      ) : null}
+      <div className="host-recovery-actions">
+        <button className="action" onClick={onSettings} type="button">
+          Settings
+        </button>
+        <button
+          className="action"
+          disabled={connecting}
+          onClick={() => {
+            send("reconnect");
+          }}
+          type="button"
+        >
+          Reconnect
+        </button>
+        <button
+          className="action primary"
+          disabled={connecting}
+          onClick={() => {
+            send("restart");
+          }}
+          type="button"
+        >
+          Restart Host
+        </button>
+      </div>
+    </dialog>
+  );
+};
+
 // oxlint-disable-next-line complexity -- this companion screen coordinates Host snapshots, transcript streaming, and controls.
 const App = (): React.JSX.Element => {
   const [state, setState] = useState<State | null>(null);
+  const hostReady = state?.host === "running";
+  const settings = useRef<HTMLDialogElement>(null);
+  const [appSettings, setAppSettings] = useState<AppSettings>({});
+  const [settingsAgents, setSettingsAgents] = useState<ManagedAgentStatus[]>(
+    []
+  );
+  const [settingsError, setSettingsError] = useState("");
+  const refreshSettingsAgents = async (): Promise<void> => {
+    const installed = await request<unknown>("agentStatus");
+    if (!isAgentStatuses(installed)) {
+      throw new TypeError("Host returned invalid Agent status");
+    }
+    setSettingsAgents(
+      installed.map(({ agentId: id, version }) => ({
+        id,
+        installedVersion: version,
+        managed: version !== undefined,
+        name: agentConfig[id].name,
+        state: version === undefined ? "missing" : "current",
+      }))
+    );
+  };
+  const handleSettingsError = (error: unknown): void => {
+    setSettingsError(error instanceof Error ? error.message : String(error));
+  };
+  const openSettings = (): void => {
+    if (settings.current?.open === true) {
+      settings.current.close();
+    }
+    settings.current?.showModal();
+    setSettingsError("");
+    if (hostReady) {
+      void refreshSettingsAgents().catch(handleSettingsError);
+    }
+  };
+  useEffect(() => {
+    window.openMischiefSettings = openSettings;
+    if (window.pendingMischiefSettings === true) {
+      delete window.pendingMischiefSettings;
+      openSettings();
+    }
+    return () => {
+      delete window.openMischiefSettings;
+    };
+  }, [hostReady]);
+  const changeSettings = async (action: SettingsAction): Promise<void> => {
+    setSettingsError("");
+    switch (action.type) {
+      case "checkAgent": {
+        await refreshSettingsAgents();
+        break;
+      }
+      case "installAgent": {
+        setSettingsAgents((current) =>
+          current.map((agent) =>
+            agent.id === action.id ? { ...agent, state: "installing" } : agent
+          )
+        );
+        try {
+          await request("agentInstall", { agentId: action.id });
+        } finally {
+          await refreshSettingsAgents();
+        }
+        break;
+      }
+      case "setDefaultAgent": {
+        await request("setAppSetting", {
+          key: "defaultAgent",
+          value: action.id === "" ? null : action.id,
+        });
+        break;
+      }
+      case "setTodoExtensionEnabled": {
+        await request("setAppSetting", {
+          key: "todoExtensionEnabled",
+          value: action.value,
+        });
+        break;
+      }
+      case "setAssignWorkspaceColors": {
+        await request("setAppSetting", {
+          key: "projectColors",
+          value: action.value,
+        });
+        break;
+      }
+      default: {
+        break;
+      }
+    }
+  };
   const [library, setLibrary] = useState<Library | null>(null);
   const [projectsSupported, setProjectsSupported] = useState(false);
   const [workspaceStatus, setWorkspaceStatus] = useState<
     Record<string, GitStatus>
   >({});
-  const [projectsMenuOpen, setProjectsMenuOpen] = useState(false);
   const [newThreadWorkspace, setNewThreadWorkspace] = useState<string | null>(
     null
   );
@@ -516,8 +717,16 @@ const App = (): React.JSX.Element => {
   const [historyWorkspace, setHistoryWorkspace] = useState<string | null>(null);
   const [historyAgent, setHistoryAgent] = useState<AgentId>("magpi-acp");
   const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([]);
+  const [historyLimit, setHistoryLimit] = useState(historyBatchSize);
+  const cachedHistory = useRef<{
+    agent: AgentId;
+    workspace: string;
+    entries: HistoryEntry[];
+  } | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const nextHistoryPage = useRef<(() => void) | null>(null);
   const historyDialog = useRef<HTMLDialogElement>(null);
   const [hostThreads, setHostThreads] = useState<Thread[]>([]);
   const [contextItems, setContextItems] = useState<string[]>([]);
@@ -566,11 +775,18 @@ const App = (): React.JSX.Element => {
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
   useEffect(() => {
-    window.selectThread = (_workspace, id) => {
+    window.selectThread = (id) => {
+      prepend.current = null;
+      stickToBottom.current = true;
+      const container = scroll.current;
+      if (container) {
+        container.scrollTop = container.scrollHeight;
+      }
       setSelected(id);
     };
     if (window.pendingThreadId !== undefined) {
-      setSelected(window.pendingThreadId);
+      window.selectThread(window.pendingThreadId);
+      delete window.pendingThreadId;
     }
     // oxlint-disable-next-line complexity -- one protocol boundary narrows every Host event before updating UI state.
     window.receiveDiagnostic = (message: unknown) => {
@@ -579,6 +795,12 @@ const App = (): React.JSX.Element => {
           Array.isArray(message.features) &&
             message.features.includes("projects")
         );
+      } else if (
+        isRecord(message) &&
+        message.type === "appSettings" &&
+        isAppSettings(message.settings)
+      ) {
+        setAppSettings(message.settings);
       } else if (isLibrary(message)) {
         window.libraryReady = true;
         setLibrary(message);
@@ -737,10 +959,10 @@ const App = (): React.JSX.Element => {
       });
   };
   useEffect(() => {
-    if (library?.workspaces !== undefined && projectsSupported) {
+    if (hostReady && library?.workspaces !== undefined && projectsSupported) {
       refreshWorkspaceStatus();
     }
-  }, [library?.workspaces, projectsSupported]);
+  }, [hostReady, library?.workspaces, projectsSupported]);
   const selectedWorkspace = workspaces.find((workspace) =>
     workspace.threads.some((thread) => thread.id === selected)
   );
@@ -761,7 +983,7 @@ const App = (): React.JSX.Element => {
     prepend.current = null;
     setNotice("");
     const threadId =
-      selectedThread?.owner === "host" ? selectedThread.id : null;
+      hostReady && selectedThread?.owner === "host" ? selectedThread.id : null;
     loadingThread.current = threadId;
     if (threadId !== null) {
       void request<Thread>("threadLoad", { threadId })
@@ -788,7 +1010,7 @@ const App = (): React.JSX.Element => {
     return () => {
       cancelled = true;
     };
-  }, [selectedThread?.id, selectedThread?.owner]);
+  }, [hostReady, selectedThread?.id, selectedThread?.owner]);
 
   const loadOlder = async (): Promise<void> => {
     const threadId = selectedRef.current;
@@ -846,11 +1068,16 @@ const App = (): React.JSX.Element => {
             throw new Error("Host returned invalid Agent status");
           }
           if (!cancelled) {
-            setInstalledAgents(
-              value
-                .filter((entry) => typeof entry.version === "string")
-                .map((entry) => entry.agentId)
-            );
+            const available = value
+              .filter((entry) => typeof entry.version === "string")
+              .map((entry) => entry.agentId);
+            const preferred = appSettings.defaultAgent;
+            if (preferred && available.includes(preferred)) {
+              setNewThreadWorkspace(null);
+              createThread(newThreadWorkspace, preferred);
+            } else {
+              setInstalledAgents(available);
+            }
           }
         })
         .catch((error: unknown) => {
@@ -874,44 +1101,86 @@ const App = (): React.JSX.Element => {
     dialog.querySelector("h2")?.focus();
   }, [historyWorkspace]);
   useEffect(() => {
+    const cached = cachedHistory.current;
+    setHistoryEntries(
+      cached?.workspace === historyWorkspace && cached.agent === historyAgent
+        ? cached.entries
+        : []
+    );
+    setHistoryLimit(historyBatchSize);
+    setHistoryError("");
+    setHistoryHasMore(false);
+    setHistoryLoading(false);
     let cancelled = false;
-    if (historyWorkspace !== null) {
-      setHistoryEntries([]);
-      setHistoryError("");
+    let loading = false;
+    const load = async (cursor?: string): Promise<void> => {
+      if (loading || cancelled || historyWorkspace === null) {
+        return;
+      }
+      loading = true;
       setHistoryLoading(true);
-      void request<unknown>("agentHistory", {
-        agentId: historyAgent,
-        cwd: historyWorkspace,
-      })
-        .then((value) => {
-          if (!Array.isArray(value) || !value.every(isHistoryEntry)) {
-            throw new Error("Mischief Host returned invalid Thread History");
-          }
-          if (!cancelled) {
-            setHistoryEntries(
-              value
-                .filter((entry: HistoryEntry) => entry.cwd === historyWorkspace)
-                .toSorted((a: HistoryEntry, b: HistoryEntry) =>
-                  (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")
-                )
-            );
-          }
-        })
-        .catch((error: unknown) => {
-          if (!cancelled) {
-            setHistoryError(
-              error instanceof Error ? error.message : String(error)
-            );
-          }
-        })
-        .finally(() => {
-          if (!cancelled) {
-            setHistoryLoading(false);
-          }
-        });
-    }
+      setHistoryError("");
+      try {
+        const page = historyPage(
+          await request<unknown>("agentHistory", {
+            agentId: historyAgent,
+            cwd: historyWorkspace,
+            pageSize: historyBatchSize,
+            paged: true,
+            ...(cursor === undefined ? {} : { cursor }),
+          })
+        );
+        if (cancelled) {
+          return;
+        }
+        const entries = page.entries
+          .filter((entry) => entry.cwd === historyWorkspace)
+          .toSorted((a, b) =>
+            (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")
+          );
+        if (cursor === undefined) {
+          cachedHistory.current = {
+            agent: historyAgent,
+            entries,
+            workspace: historyWorkspace,
+          };
+          setHistoryEntries(entries);
+        } else {
+          setHistoryEntries((current) => [
+            ...new Map(
+              [...current, ...entries].map((entry) => [entry.sessionId, entry])
+            ).values(),
+          ]);
+        }
+        const next = page.nextCursor;
+        nextHistoryPage.current =
+          next === null
+            ? null
+            : () => {
+                void load(next);
+              };
+        setHistoryHasMore(next !== null);
+      } catch (error) {
+        if (!cancelled) {
+          nextHistoryPage.current = () => {
+            void load(cursor);
+          };
+          setHistoryHasMore(true);
+          setHistoryError(
+            error instanceof Error ? error.message : String(error)
+          );
+        }
+      } finally {
+        loading = false;
+        if (!cancelled) {
+          setHistoryLoading(false);
+        }
+      }
+    };
+    void load();
     return () => {
       cancelled = true;
+      nextHistoryPage.current = null;
     };
   }, [historyWorkspace, historyAgent]);
   const closeThread = (thread: Thread): void => {
@@ -978,33 +1247,80 @@ const App = (): React.JSX.Element => {
       path: workspace.path,
     })
   );
-  const navigatorThreads: NavigatorThread[] = workspaces.flatMap((workspace) =>
-    workspace.threads.map((thread) => ({
-      agentId: thread.agentId,
-      closeDisabled: thread.status === "running" || thread.status === "waiting",
-      id: thread.id,
-      indicator:
-        thread.status === "running"
-          ? ("active" as const)
-          : thread.status === "waiting" || thread.status === "error"
-            ? thread.status
-            : thread.unread
-              ? ("completed" as const)
-              : ("idle" as const),
-      name: thread.name,
-      needsAttention:
-        thread.unread ||
-        thread.status === "waiting" ||
-        thread.status === "error",
-      updatedAt: thread.updatedAt,
-      workspace: workspace.path,
-    }))
+  const activePaths = new Set(navigationWorkspaces.map(({ path }) => path));
+  const activeRoots = new Set(workspaces.map(({ projectRoot }) => projectRoot));
+  const gitInventory: NavigatorWorkspace[] = Object.values(
+    workspaceStatus
+  ).flatMap((item) =>
+    item.projectRoot === undefined || !activeRoots.has(item.projectRoot)
+      ? []
+      : [
+          {
+            ...item,
+            current: activePaths.has(item.path),
+            name: item.path.split("/").at(-1) ?? item.path,
+            projectHue:
+              appSettings.projectColors === false ? undefined : item.projectHue,
+          },
+        ]
   );
+  const gitPaths = new Set(gitInventory.map(({ path }) => path));
+  const inventory = [
+    ...gitInventory,
+    ...navigationWorkspaces.filter(({ path }) => !gitPaths.has(path)),
+  ];
+  const navigatorThreads: NavigatorThread[] = hostThreads.flatMap((thread) =>
+    thread.workspace !== undefined
+      ? [
+          {
+            agentId: thread.agentId,
+            closeDisabled:
+              thread.status === "running" || thread.status === "waiting",
+            id: thread.id,
+            indicator:
+              thread.status === "running"
+                ? ("active" as const)
+                : thread.status === "waiting" || thread.status === "error"
+                  ? thread.status
+                  : thread.unread
+                    ? ("completed" as const)
+                    : ("idle" as const),
+            name: thread.name,
+            needsAttention:
+              thread.unread ||
+              thread.status === "waiting" ||
+              thread.status === "error",
+            updatedAt: thread.updatedAt,
+            workspace: thread.workspace,
+          },
+        ]
+      : []
+  );
+  const openDiscovered = (path: string, threadId?: string): void => {
+    void request("workspaceActivateDiscovered", { path })
+      .then(() => {
+        if (threadId === undefined) {
+          send("openWorkspace", { path });
+        } else {
+          setSelected(threadId);
+        }
+      })
+      .catch((error: unknown) => {
+        setNotice(error instanceof Error ? error.message : String(error));
+      });
+  };
   const currentWorkspaceRecord = selectedWorkspace ?? workspaces[0];
   // oxlint-disable-next-line complexity -- one navigator intent dispatcher handles the shared controls.
   const navigatorAction = (action: NavigatorAction): void => {
     if (action.type === "selectThread") {
-      setSelected(action.id);
+      const path = navigatorThreads.find(
+        ({ id }) => id === action.id
+      )?.workspace;
+      if (path !== undefined && gitPaths.has(path) && !activePaths.has(path)) {
+        openDiscovered(path, action.id);
+      } else if (path !== undefined && activePaths.has(path)) {
+        setSelected(action.id);
+      }
     } else if (action.type === "removeThread") {
       const thread = workspaces
         .flatMap((workspace) => workspace.threads)
@@ -1020,7 +1336,12 @@ const App = (): React.JSX.Element => {
           ?.threads[0]?.id ?? null
       );
     } else if (action.type === "openWorkspace") {
-      send("openWorkspace", { path: action.path });
+      const { path } = action;
+      if (gitPaths.has(path) && !activePaths.has(path)) {
+        openDiscovered(path);
+      } else if (activePaths.has(path)) {
+        send("openWorkspace", { path });
+      }
     } else if (action.type === "addWorkspace" || action.type === "refresh") {
       send(action.type);
       if (action.type === "refresh") {
@@ -1059,42 +1380,47 @@ const App = (): React.JSX.Element => {
           thread.sessionId === entry.sessionId
       )
   );
+  const visibleHistory = availableHistory.slice(0, historyLimit);
+  const hasBufferedHistory = visibleHistory.length < availableHistory.length;
+  const showMoreHistory = (): void => {
+    if (hasBufferedHistory) {
+      setHistoryLimit(visibleHistory.length + historyBatchSize);
+    } else if (!historyLoading && nextHistoryPage.current !== null) {
+      setHistoryLimit(visibleHistory.length + historyBatchSize);
+      nextHistoryPage.current();
+    }
+  };
+  const workspaceActions = (
+    <div className="workspace-actions">
+      <button
+        aria-label="Refresh"
+        className="action"
+        disabled={state?.host !== "running"}
+        onClick={() => {
+          send("refresh");
+          refreshWorkspaceStatus();
+        }}
+        title="Refresh"
+        type="button"
+      >
+        <SvgIcon kind="history" />
+      </button>
+      <button
+        aria-label="Add Project"
+        className="action primary"
+        disabled={state?.host !== "running"}
+        onClick={() => {
+          send("addWorkspace");
+        }}
+        title="Add Project"
+        type="button"
+      >
+        <SvgIcon kind="plus" />
+      </button>
+    </div>
+  );
   return (
     <main>
-      <header className="toolbar">
-        <button
-          className="action"
-          disabled={state?.host !== "running"}
-          onClick={() => {
-            send("refresh");
-            refreshWorkspaceStatus();
-          }}
-          type="button"
-        >
-          <SvgIcon kind="history" /> Refresh
-        </button>
-        <button
-          className="action primary"
-          disabled={state?.host !== "running"}
-          onClick={() => {
-            send("addWorkspace");
-          }}
-          type="button"
-        >
-          <SvgIcon kind="plus" /> Add Workspace…
-        </button>
-        {state?.host === "stopped" ? (
-          <button
-            className="action"
-            onClick={() => {
-              send("restart");
-            }}
-            type="button"
-          >
-            <SvgIcon kind="history" /> Restart Host
-          </button>
-        ) : null}
-      </header>
       <SplitView
         initialWidth={initialNavigatorWidth}
         onResizeEnd={(navigatorWidth) => {
@@ -1108,16 +1434,8 @@ const App = (): React.JSX.Element => {
             <NavigatorPane
               collapseAll={false}
               expandAllRequest={0}
+              headerActions={workspaceActions}
               onAction={navigatorAction}
-              onDismissProjectsMenu={() => {
-                setProjectsMenuOpen(false);
-              }}
-              onExpand={() => {
-                setProjectsMenuOpen(false);
-              }}
-              onToggleProjectsMenu={() => {
-                setProjectsMenuOpen((open) => !open);
-              }}
               projects={{
                 navigation: {
                   current:
@@ -1132,10 +1450,10 @@ const App = (): React.JSX.Element => {
                             : {}),
                         }
                       : undefined,
+                  inventory,
                   workspaces: navigationWorkspaces,
                 },
               }}
-              projectsMenuOpen={projectsMenuOpen}
               showAll
               showHistory
               threads={{
@@ -1195,6 +1513,10 @@ const App = (): React.JSX.Element => {
                     onCopied={() => {
                       setCopyNotice((count) => count + 1);
                     }}
+                    onJumpLatest={() => {
+                      prepend.current = null;
+                      stickToBottom.current = true;
+                    }}
                     onLoadOlder={() => {
                       const container = scroll.current;
                       if (container) {
@@ -1206,13 +1528,8 @@ const App = (): React.JSX.Element => {
                       }
                       void loadOlder();
                     }}
-                    onScroll={(event) => {
-                      const container = event.currentTarget;
-                      stickToBottom.current =
-                        container.scrollHeight -
-                          container.scrollTop -
-                          container.clientHeight <
-                        80;
+                    onScroll={(container, nearLatest) => {
+                      stickToBottom.current = nearLatest;
                       if (
                         container.scrollTop < 100 &&
                         prepend.current === null &&
@@ -1245,6 +1562,15 @@ const App = (): React.JSX.Element => {
                     }}
                     selectedSetupOptions={[]}
                     visibleCount={visibleCount}
+                    writeClipboard={async (text) => {
+                      if (
+                        (await request<unknown>("copyTranscriptText", {
+                          text,
+                        })) !== true
+                      ) {
+                        throw new Error("Clipboard write not confirmed");
+                      }
+                    }}
                   >
                     {notice !== "" || selectedThread.error !== undefined ? (
                       <div className="thread-notice" role="status">
@@ -1551,113 +1877,143 @@ const App = (): React.JSX.Element => {
           <h2 id="history-dialog-title" tabIndex={-1}>
             Thread History
           </h2>
-          <label>
-            Agent
-            <select
-              aria-label="History Agent"
-              onChange={(event) => {
-                if (isAgentId(event.currentTarget.value)) {
-                  setHistoryAgent(event.currentTarget.value);
-                }
-              }}
-              value={historyAgent}
-            >
-              {Object.entries(agentConfig).map(([id, agent]) => (
-                <option key={id} value={id}>
-                  {agent.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {historyLoading ? (
-            <p className="history-results" role="status">
-              Loading previous Threads…
-            </p>
-          ) : historyError !== "" ? (
-            <p className="history-results" role="alert">
-              {historyError}
-            </p>
-          ) : (
-            <div className="agent-options history-results">
-              {availableHistory.length === 0 ? (
-                <p>No previous Threads in this Workspace.</p>
-              ) : null}
-              {availableHistory.map((entry) => {
-                const { preview, previewRole } = magpiSessionPreview(
-                  historyAgent === "magpi-acp" ? entry.meta : undefined
-                );
-                return (
-                  <button
-                    key={entry.sessionId}
-                    onClick={() => {
-                      if (
-                        !workspaces.some(
-                          (workspace) => workspace.path === historyWorkspace
-                        )
-                      ) {
-                        setHistoryError("Workspace is no longer active");
-                        return;
-                      }
-                      let adopted = false;
-                      void request<Thread>("threadAdopt", {
-                        agentId: historyAgent,
-                        cwd: historyWorkspace,
-                        sessionId: entry.sessionId,
-                        threadId: crypto.randomUUID(),
-                      })
-                        .then(async (thread) => {
-                          adopted = true;
-                          setSelected(thread.id);
-                          setHistoryWorkspace(null);
-                          return await request("threadRename", {
-                            name: historyTitle(entry)
-                              .replaceAll(/\s+/gu, " ")
-                              .slice(0, 200)
-                              .replace(/[\uD800-\uDBFF]$/u, "")
-                              .trimEnd(),
-                            threadId: thread.id,
-                          });
-                        })
-                        .catch((error: unknown) => {
-                          const message =
-                            error instanceof Error
-                              ? error.message
-                              : String(error);
-                          if (adopted) {
-                            setNotice(message);
-                          } else {
-                            setHistoryError(message);
-                          }
+          <div className="history-agent-row">
+            <label>
+              Agent
+              <select
+                aria-label="History Agent"
+                onChange={(event) => {
+                  if (isAgentId(event.currentTarget.value)) {
+                    setHistoryAgent(event.currentTarget.value);
+                  }
+                }}
+                value={historyAgent}
+              >
+                {Object.entries(agentConfig).map(([id, agent]) => (
+                  <option key={id} value={id}>
+                    {agent.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {availableHistory.length > 0 ? (
+              <span className="history-count" role="status">
+                {hasBufferedHistory ? `${visibleHistory.length} shown · ` : ""}
+                {availableHistory.length} loaded
+              </span>
+            ) : null}
+          </div>
+          <div
+            className="agent-options history-results"
+            onScroll={(event) => {
+              const list = event.currentTarget;
+              if (
+                historyError === "" &&
+                list.scrollHeight - list.scrollTop - list.clientHeight < 80
+              ) {
+                showMoreHistory();
+              }
+            }}
+          >
+            {availableHistory.length === 0 &&
+            !historyLoading &&
+            !historyHasMore &&
+            historyError === "" ? (
+              <p>No previous Threads in this Workspace.</p>
+            ) : null}
+            {visibleHistory.map((entry) => {
+              const { preview, previewRole } = magpiSessionPreview(
+                historyAgent === "magpi-acp" ? entry.meta : undefined
+              );
+              return (
+                <button
+                  key={entry.sessionId}
+                  onClick={() => {
+                    if (
+                      !workspaces.some(
+                        (workspace) => workspace.path === historyWorkspace
+                      )
+                    ) {
+                      setHistoryError("Workspace is no longer active");
+                      return;
+                    }
+                    let adopted = false;
+                    void request<Thread>("threadAdopt", {
+                      agentId: historyAgent,
+                      cwd: historyWorkspace,
+                      sessionId: entry.sessionId,
+                      threadId: crypto.randomUUID(),
+                    })
+                      .then(async (thread) => {
+                        adopted = true;
+                        setSelected(thread.id);
+                        setHistoryWorkspace(null);
+                        return await request("threadRename", {
+                          name: historyTitle(entry)
+                            .replaceAll(/\s+/gu, " ")
+                            .slice(0, 200)
+                            .replace(/[\uD800-\uDBFF]$/u, "")
+                            .trimEnd(),
+                          threadId: thread.id,
                         });
-                    }}
-                    type="button"
-                  >
-                    <span className="history-heading">
-                      <span className="history-title">
-                        {historyTitle(entry)}
-                      </span>
-                      {entry.updatedAt !== undefined &&
-                      Number.isFinite(Date.parse(entry.updatedAt)) ? (
-                        <time
-                          className="history-time"
-                          dateTime={entry.updatedAt}
-                        >
-                          {historyTime(entry.updatedAt)}
-                        </time>
-                      ) : null}
-                    </span>
-                    {preview !== undefined &&
-                    preview.length > 0 &&
-                    previewRole !== undefined ? (
-                      <span className="history-preview">
-                        {previewRole === "user" ? "You" : "Agent"}: {preview}
-                      </span>
+                      })
+                      .catch((error: unknown) => {
+                        const message =
+                          error instanceof Error
+                            ? error.message
+                            : String(error);
+                        if (adopted) {
+                          setNotice(message);
+                        } else {
+                          setHistoryError(message);
+                        }
+                      });
+                  }}
+                  type="button"
+                >
+                  <span className="history-heading">
+                    <span className="history-title">{historyTitle(entry)}</span>
+                    {entry.updatedAt !== undefined &&
+                    Number.isFinite(Date.parse(entry.updatedAt)) ? (
+                      <time className="history-time" dateTime={entry.updatedAt}>
+                        {historyTime(entry.updatedAt)}
+                      </time>
                     ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                  </span>
+                  {preview !== undefined &&
+                  preview.length > 0 &&
+                  previewRole !== undefined ? (
+                    <span className="history-preview">
+                      {previewRole === "user" ? "You" : "Agent"}: {preview}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+            {historyLoading ? (
+              <p className="history-loading" role="status">
+                <span aria-hidden="true" className="thread-operation-spinner" />
+                {historyEntries.length === 0
+                  ? "Loading previous Threads…"
+                  : historyHasMore
+                    ? "Loading more Threads…"
+                    : "Refreshing Thread History…"}
+              </p>
+            ) : null}
+            {historyError !== "" ? <p role="alert">{historyError}</p> : null}
+            {hasBufferedHistory || historyHasMore ? (
+              <button
+                className="history-load-more"
+                disabled={!hasBufferedHistory && historyLoading}
+                onClick={showMoreHistory}
+                type="button"
+              >
+                {hasBufferedHistory || historyError === ""
+                  ? "Load more"
+                  : "Retry loading"}
+              </button>
+            ) : null}
+          </div>
           <button
             className="action"
             onClick={() => {
@@ -1669,14 +2025,55 @@ const App = (): React.JSX.Element => {
           </button>
         </dialog>
       ) : null}
-      <details className="diagnostics">
-        <summary>Diagnostics · Host {state?.host ?? "connecting"}</summary>
-        <p>
-          PID: {state?.pid ?? "—"} · View: {state?.view ?? "—"} · Badge:{" "}
-          {state?.badge ?? "—"} · Notification permission:{" "}
-          {state?.permission ?? "checking"}
-        </p>
-      </details>
+      <SettingsPanel
+        agents={settingsAgents}
+        assignWorkspaceColors={appSettings.projectColors ?? true}
+        defaultAgent={appSettings.defaultAgent ?? ""}
+        dialogRef={settings}
+        disabled={!hostReady}
+        onAction={(action) => {
+          void changeSettings(action).catch(handleSettingsError);
+        }}
+        todoEnabled={appSettings.todoExtensionEnabled}
+      >
+        {settingsError.length > 0 ? (
+          <p className="settings-diagnostics" role="alert">
+            {settingsError}
+          </p>
+        ) : null}
+        <section
+          aria-labelledby="settings-diagnostics-title"
+          className="settings-diagnostics"
+        >
+          <h3 id="settings-diagnostics-title">Diagnostics</h3>
+          <dl>
+            <dt>Host</dt>
+            <dd>{state?.host ?? "connecting"}</dd>
+            <dt>PID</dt>
+            <dd>{state?.pid ?? "—"}</dd>
+            <dt>View</dt>
+            <dd>{state?.view ?? "—"}</dd>
+            <dt>Badge</dt>
+            <dd>{state?.badge ?? "—"}</dd>
+            <dt>Notification permission</dt>
+            <dd>{state?.permission ?? "checking"}</dd>
+          </dl>
+        </section>
+      </SettingsPanel>
+      <div className="mac-status-bar">
+        <button
+          aria-label="Open App Settings"
+          className="icon app-settings-toggle"
+          onClick={openSettings}
+          title="App Settings"
+          type="button"
+        >
+          <SvgIcon kind="gear" />
+        </button>
+        <span className="status-attention" role="status">
+          {state?.badge ?? library?.attention ?? 0} need attention
+        </span>
+      </div>
       {diff ? (
         <div className="diff-overlay" role="presentation">
           <section
@@ -1710,6 +2107,13 @@ const App = (): React.JSX.Element => {
           </section>
         </div>
       ) : null}
+      {hostReady ? null : (
+        <HostRecovery
+          connecting={state?.host !== "stopped"}
+          error={state?.hostError}
+          onSettings={openSettings}
+        />
+      )}
     </main>
   );
 };
@@ -1718,4 +2122,7 @@ const root = document.querySelector("#root");
 if (root === null) {
   throw new Error("Mischief page is missing its root element");
 }
-createRoot(root).render(<App />);
+const mount = (): void => {
+  createRoot(root).render(<App />);
+};
+void installTranscriptHighlighting(markdown).then(mount, mount);

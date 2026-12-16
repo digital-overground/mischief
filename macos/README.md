@@ -36,6 +36,58 @@ From the repo root, run `pnpm --dir macos build:client` and launch the signed ap
 
 After a React or CSS change, run `pnpm --dir macos build:client` again and press **⌘R** in the same app. Reload resets unsent drafts and other in-page state. It reconnects to the same Host, so active turns continue. Swift or Host changes are outside this loop.
 
+## App Settings
+
+Open **Mischief → Settings…**, press **⌘,**, or click the bottom-left gear. The Mac app and VS Code share the Default Agent, managed Agent controls, Pi Todo toggle, and Project colors setting. Project colors tint the Mac sidebar’s Project icons and are used when assigning colors to new VS Code Workspace windows; existing window colors are not overwritten. Diagnostics remain at the bottom of Mac Settings and are available during Host recovery.
+
+The Host stores Default Agent and Project colors in its private profile. VS Code imports explicit legacy global values only when there is no shared value yet. Pi Todo still controls the shared Pi installation, including terminal Pi.
+
+## Host notifications
+
+Copy the signed `Mischief Notifier.app` from the built `Mischief.app/Contents/Resources` to `~/Applications` using Finder. The Host uses that stable location even when the Mischief UI is quit. Allow notifications for **Mischief Notifier** when macOS asks; no App Management access is needed.
+
+The Host sends **❓ Agent Needs Input** on a live permission or elicitation wait, **❌ Agent Errored** when a Thread enters an error state, and **✅ Agent Completed** when its last queued prompt succeeds. Only active Workspaces notify. Starting the Host or reconnecting a client does not replay notices; cancelling a turn does not count as finishing. Clicking a banner reveals the exact Thread in the client that sent its latest prompt: the Mischief app or VS Code. The Host remembers the source when it accepts the prompt, even if queued, and looks it up again on click. Older clients that don't report a source default to VS Code. The banner body shows the Project and Git branch (or Worktree folder), the Thread title, and up to 120 characters of the latest Agent response or elicitation question. Standalone Workspaces show just their folder name. Raw prompts and runtime errors are not copied into the banner. Responses, questions, and names can still be sensitive; use macOS Notification settings to hide previews. The Host does not check which Thread a client is currently showing. Test installations can set `MISCHIEF_DISABLE_THREAD_NOTIFICATIONS=1` to suppress automatic banners.
+
+As a smoke test, quit Mischief and send this command after the version 1 hello on the local Host socket:
+
+```json
+{
+  "type": "command",
+  "action": "postNotification",
+  "requestId": "typed-action-4",
+  "notification": {
+    "reason": "Mischief typed action test #4",
+    "message": "Click to open the specified Thread in VS Code.",
+    "action": {
+      "kind": "openVSCode",
+      "options": { "threadId": "11111111-1111-4111-8111-111111111111" }
+    },
+    "actions": [
+      {
+        "id": "unit",
+        "title": "Run unit tests",
+        "action": { "kind": "choice" }
+      },
+      { "id": "reply", "title": "Reply…", "action": { "kind": "textReply" } },
+      {
+        "id": "app",
+        "title": "Open Mischief",
+        "action": { "kind": "openMischief" }
+      }
+    ]
+  }
+}
+```
+
+`reason` is the title (1–100 characters), `message` is the body (1–500 characters), and `action` controls the banner click. `actions` is optional and contains up to four menu items, each with a unique `id` (1–64 ASCII letters, digits, `_`, or `-`), a nonblank `title` (up to 60 characters), and an `action` object. Compact macOS banners may show only the first two.
+
+- `{ "kind": "openVSCode" }` opens the editor. Add `options.threadId` to open a specific Thread. Replace the example UUID with an existing Host Thread ID in an active Workspace. The Host validates and saves the selection before opening that Workspace; it must still be reachable when you click.
+- `{ "kind": "openThread", "options": { "threadId": "…" } }` follows the Thread's latest prompt source at click time.
+- `{ "kind": "openMischief" }` opens the installed macOS app without targeting a Thread.
+- `{ "kind": "choice" }` and `{ "kind": "textReply" }` are menu-only; `{ "kind": "none" }` is banner-only.
+
+The `postNotification` result contains `value.notificationId`. It confirms handoff, not banner visibility. After a menu selection, retrieve it once with `{"type":"command","action":"takeNotificationResponse","notificationId":"<id>","requestId":"read-1"}`. The result is `null` until answered, `{ "actionId": "unit" }` for a choice, or `{ "actionId": "reply", "text": "Unit tests only" }` for a text reply (up to 2,000 characters). Menu items that open an app also return their action ID. The helper records selections in a private file until the caller retrieves them. A caller must check any underlying question is still pending before applying the response. Automatic Thread notifications open the Thread rather than handling Agent replies in the banner.
+
 ## Phase 2 companion check
 
 Manual Xcode run against the Default VS Code profile confirmed: correct Project/Workspace/Thread grouping; opening the correct Workspace and Thread in VS Code; adding and deactivating a disposable Workspace in both clients; an accurate Dock count and one notification when a Thread newly needs attention; clicking that notification with the app window closed reopened the app and selected the Thread in VS Code; restarting with pre-existing attention restored the count without another notification. Automated build, signing, lint, typecheck, and tests also pass.

@@ -8,5 +8,9 @@
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleIconFile</key><string>Mischief.icns</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>works.digitaloverground.mischief.thread</string>
+<key>CFBundleURLSchemes</key><array><string>mischief-thread</string></array>
+</dict></array>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

@@ -203,9 +203,11 @@ await waitFor(
   "Agent chooser did not dismiss"
 );
 const toolbarRefresh = document.querySelector(
-  ".toolbar button.action:not(.primary)"
+  '#workspace-header button[aria-label="Refresh"]'
 );
-const toolbarAdd = document.querySelector(".toolbar button.action.primary");
+const toolbarAdd = document.querySelector(
+  '#workspace-header button[aria-label="Add Project"]'
+);
 if (
   !(toolbarRefresh instanceof HTMLButtonElement) ||
   !(toolbarAdd instanceof HTMLButtonElement)
@@ -213,11 +215,13 @@ if (
   throw new Error("Themed workspace buttons are missing");
 }
 check(
-  toolbarRefresh.textContent.includes("Refresh") &&
-    toolbarAdd.textContent.includes("Add Workspace") &&
+  toolbarRefresh.textContent.trim() === "" &&
+    toolbarAdd.textContent.trim() === "" &&
+    toolbarRefresh.title === "Refresh" &&
+    toolbarAdd.title === "Add Project" &&
     toolbarRefresh.querySelector("svg") !== null &&
     toolbarAdd.querySelector("svg") !== null,
-  "Workspace toolbar does not use the original labeled icon buttons"
+  "Projects toolbar must use icon-only buttons with tooltips"
 );
 for (const button of [toolbarRefresh, toolbarAdd]) {
   const icon = button.querySelector("svg")?.getBoundingClientRect();
@@ -234,62 +238,11 @@ for (const button of [toolbarRefresh, toolbarAdd]) {
 }
 toolbarRefresh.click();
 // shortcut: NSOpenPanel cannot display in a background smoke app; check its native picker in a foreground manual pass.
-const workspaceMenu = document.querySelector("#workspace-header-trigger");
-if (!(workspaceMenu instanceof HTMLButtonElement)) {
-  throw new Error("Workspace menu trigger missing");
-}
-const triggerRect = workspaceMenu.getBoundingClientRect();
-workspaceMenu.dispatchEvent(
-  new MouseEvent("click", {
-    bubbles: true,
-    clientX: triggerRect.right - 12,
-    clientY: triggerRect.top + triggerRect.height / 2,
-  })
-);
-await waitFor(
-  () => document.querySelector("#navigator-flyout-list") !== null,
-  "Workspace flyout did not open"
-);
-const flyout = document.querySelector(".projects-menu");
-const navigator = document.querySelector(".thread-split-navigator");
-const addWorkspace = flyout?.querySelector(".projects-menu-actions button");
 check(
-  flyout instanceof HTMLElement &&
-    navigator instanceof HTMLElement &&
-    addWorkspace instanceof HTMLButtonElement &&
-    flyout.getBoundingClientRect().right <=
-      navigator.getBoundingClientRect().right &&
-    flyout.contains(
-      document.elementFromPoint(
-        addWorkspace.getBoundingClientRect().left + 12,
-        addWorkspace.getBoundingClientRect().top + 12
-      )
-    ),
-  "Workspace menu is clipped when its three-dot button is clicked"
+  document.querySelector("#workspace-header-trigger") === null,
+  "The macOS Workspaces header still has the redundant browse menu"
 );
-const refresh = [
-  ...document.querySelectorAll(".projects-menu-actions button"),
-].find((button) => button.textContent?.includes("Refresh"));
-if (!(refresh instanceof HTMLButtonElement)) {
-  throw new Error("Workspace Refresh action missing");
-}
-refresh.click();
-await waitFor(
-  () => document.querySelector("#navigator-flyout-list") === null,
-  "Workspace Refresh did not dismiss the menu"
-);
-workspaceMenu.click();
-await waitFor(
-  () => document.querySelector("#navigator-flyout-list") !== null,
-  "Workspace flyout did not reopen"
-);
-document.dispatchEvent(
-  new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })
-);
-await waitFor(
-  () => document.querySelector("#navigator-flyout-list") === null,
-  "Workspace flyout did not dismiss"
-);
+const navigator = document.querySelector(".thread-split-navigator");
 const workspaceRow = document.querySelector("#navigator-list .workspace-row");
 if (!(workspaceRow instanceof HTMLElement)) {
   throw new Error("Workspace row missing");
@@ -413,17 +366,40 @@ await waitFor(
   "Drag did not start"
 );
 const draggedWidth = Number(divider.getAttribute("aria-valuenow"));
-divider.dispatchEvent(
-  new PointerEvent("pointermove", {
-    bubbles: true,
-    clientX: split.getBoundingClientRect().left + draggedWidth + 48,
-    pointerId: 1,
-  })
+const splitLeft = split.getBoundingClientRect().left;
+/** @param {number} offset Drag distance from the initial divider. */
+const moveDivider = (offset) => {
+  divider.dispatchEvent(
+    new PointerEvent("pointermove", {
+      bubbles: true,
+      clientX: splitLeft + draggedWidth + offset,
+      pointerId: 1,
+    })
+  );
+};
+// Background smoke windows can suspend animation frames. Drive this one explicitly.
+const requestFrame = window.requestAnimationFrame;
+/** @type {FrameRequestCallback[]} */
+const resizeFrames = [];
+window.requestAnimationFrame = (frame) => resizeFrames.push(frame);
+try {
+  moveDivider(16);
+  moveDivider(32);
+  moveDivider(48);
+  check(
+    resizeFrames.length === 1 &&
+      Number(divider.getAttribute("aria-valuenow")) === draggedWidth,
+    "Pointer moves were not coalesced into one animation frame"
+  );
+  resizeFrames[0]?.(performance.now());
+} finally {
+  window.requestAnimationFrame = requestFrame;
+}
+check(
+  Number(divider.getAttribute("aria-valuenow")) === draggedWidth + 48,
+  "The animation frame did not use the latest drag position"
 );
-await waitFor(
-  () => Number(divider.getAttribute("aria-valuenow")) > draggedWidth,
-  "Dragging did not resize the navigator"
-);
+moveDivider(64);
 divider.dispatchEvent(
   new PointerEvent("pointerup", { bubbles: true, pointerId: 1 })
 );
@@ -437,15 +413,51 @@ check(
   typeof viewAfterResize === "object" &&
     viewAfterResize !== null &&
     "navigatorWidth" in viewAfterResize &&
+    viewAfterResize.navigatorWidth === draggedWidth + 64 &&
     viewAfterResize.navigatorWidth ===
       Number(divider.getAttribute("aria-valuenow")),
-  "Sidebar width is not saved for reload"
+  "The last drag position was not applied and saved on release"
+);
+const workspaceTitle = document.querySelector("#workspace-title");
+const attentionStatus = document.querySelector(
+  ".mac-status-bar .status-attention"
 );
 check(
-  split.getBoundingClientRect().top >=
-    toolbarAdd.getBoundingClientRect().bottom,
-  "Workspace toolbar overlaps the split view"
+  workspaceTitle !== null &&
+    workspaceTitle.getBoundingClientRect().right <=
+      toolbarRefresh.getBoundingClientRect().left &&
+    toolbarRefresh.getBoundingClientRect().right <=
+      toolbarAdd.getBoundingClientRect().left &&
+    attentionStatus !== null &&
+    attentionStatus.getBoundingClientRect().top >=
+      split.getBoundingClientRect().bottom &&
+    attentionStatus.textContent.includes("need attention"),
+  "Workspace actions or the bottom attention count are misplaced"
 );
+const settingsGear = document.querySelector(
+  '.mac-status-bar button[aria-label="Open App Settings"]'
+);
+if (!(settingsGear instanceof HTMLButtonElement)) {
+  throw new Error("App Settings gear missing");
+}
+check(
+  document.querySelector(".mac-status-bar .diagnostics") === null,
+  "Diagnostics remained in the status bar"
+);
+settingsGear.click();
+const appSettings = document.querySelector("#settings-dialog");
+if (!(appSettings instanceof HTMLDialogElement)) {
+  throw new Error("App Settings dialog missing");
+}
+const diagnostics = appSettings.querySelector(".settings-diagnostics");
+check(
+  appSettings.open &&
+    diagnostics !== null &&
+    appSettings.lastElementChild === diagnostics &&
+    diagnostics.textContent.includes("Notification permission"),
+  "Settings did not show diagnostics as its last section"
+);
+appSettings.close();
 check(
   document.querySelector('footer input[type="file"]') === null,
   "Unapproved Image attachment control remains"
@@ -1115,32 +1127,29 @@ if (!(historyAction instanceof HTMLButtonElement)) {
 historyAction.click();
 await waitFor(
   () =>
-    document.querySelector('#history-dialog[open] [role="status"]') !== null,
+    document.querySelector(
+      "#history-dialog[open] .history-loading .thread-operation-spinner"
+    ) !== null,
   "Thread History did not show its loading state"
 );
 const historyDialog = document.querySelector("#history-dialog[open]");
-const historyStatus = historyDialog?.querySelector('[role="status"]');
-if (!historyDialog || !historyStatus) {
+const historyStatus = historyDialog?.querySelector(".history-loading");
+const historyResults = historyDialog?.querySelector(".history-results");
+if (!historyDialog || !historyStatus || !historyResults) {
   throw new Error("Thread History loading state missing");
 }
 const loadingBounds = historyDialog.getBoundingClientRect();
 const statusBounds = historyStatus.getBoundingClientRect();
-const statusRange = document.createRange();
-statusRange.selectNodeContents(historyStatus);
-const textBounds = statusRange.getBoundingClientRect();
+const resultsBounds = historyResults.getBoundingClientRect();
 check(
   Math.abs(
-    textBounds.x +
-      textBounds.width / 2 -
-      (statusBounds.x + statusBounds.width / 2)
-  ) < 1 &&
-    Math.abs(
-      textBounds.y +
-        textBounds.height / 2 -
-        (statusBounds.y + statusBounds.height / 2)
-    ) < 2 &&
+    statusBounds.y +
+      statusBounds.height / 2 -
+      (resultsBounds.y + resultsBounds.height / 2)
+  ) < 2 &&
+    getComputedStyle(historyStatus).justifyContent === "center" &&
     document.activeElement?.id === "history-dialog-title",
-  "Thread History loading text was not centered or the title did not receive focus"
+  "Thread History loading indicator was not centered or the title did not receive focus"
 );
 await waitFor(
   () =>
@@ -1156,6 +1165,11 @@ check(
   loadedBounds.width === loadingBounds.width &&
     loadedBounds.height === loadingBounds.height,
   "Thread History resized after loading"
+);
+check(
+  historyResults.scrollHeight > historyResults.clientHeight &&
+    historyResults.scrollWidth === historyResults.clientWidth,
+  "Long Thread History results should scroll vertically, not horizontally"
 );
 /** @param {string} title - Thread title to find. */
 const historyRow = (title) =>
@@ -1178,6 +1192,38 @@ check(
     historyRow("Older date")?.querySelector(".history-time")?.textContent ===
       new Date(Date.now() - 7 * 86_400_000).toLocaleDateString(),
   "Thread History omitted message previews or extension time labels"
+);
+check(
+  historyDialog.querySelector(".history-count")?.textContent ===
+    "10 shown · 20 loaded" && historyRow("Long History 5") === undefined,
+  "Thread History did not limit the first view to 10 rows"
+);
+const scrollHistoryToEnd = () => {
+  historyResults.scrollTop = historyResults.scrollHeight;
+  historyResults.dispatchEvent(new Event("scroll", { bubbles: true }));
+};
+scrollHistoryToEnd();
+await waitFor(
+  () =>
+    historyDialog.querySelector(".history-count")?.textContent ===
+      "20 loaded" &&
+    historyRow("Long History 14") !== undefined &&
+    historyDialog.querySelector(".history-loading") === null,
+  "Scrolling did not reveal the buffered results first"
+);
+scrollHistoryToEnd();
+await waitFor(
+  () =>
+    historyDialog.querySelector(
+      ".history-loading .thread-operation-spinner"
+    ) !== null && historyRow("Previous smoke Thread") !== undefined,
+  "Scrolling did not start loading more history while keeping the first page visible"
+);
+await waitFor(
+  () =>
+    historyDialog.querySelector(".history-count")?.textContent ===
+      "29 loaded" && historyRow("Long History 23") !== undefined,
+  "Thread History did not append the second page"
 );
 const previousThread = historyRow("Previous smoke Thread");
 if (!(previousThread instanceof HTMLButtonElement)) {
@@ -1224,4 +1270,40 @@ closeWorkspace.click();
 await waitFor(
   () => document.querySelector("#navigator-list .workspace-row") === null,
   "Close Workspace did not remove the Workspace from the navigator"
+);
+const recoveryState = {
+  badge: 0,
+  permission: "checking",
+  type: "state",
+  view: "home",
+};
+if (
+  !("receiveDiagnostic" in window) ||
+  typeof window.receiveDiagnostic !== "function"
+) {
+  throw new Error("Host state receiver is missing");
+}
+Reflect.apply(window.receiveDiagnostic, window, [
+  { ...recoveryState, host: "stopped", pid: null },
+]);
+await waitFor(
+  () => document.querySelector(".host-recovery:modal") !== null,
+  "Host disconnect did not block the app with a modal"
+);
+const recovery = document.querySelector(".host-recovery");
+if (!(recovery instanceof HTMLDialogElement)) {
+  throw new Error("Host recovery dialog is missing");
+}
+const cancel = new Event("cancel", { cancelable: true });
+recovery.dispatchEvent(cancel);
+check(
+  cancel.defaultPrevented && recovery.open,
+  "Host recovery modal can be dismissed"
+);
+Reflect.apply(window.receiveDiagnostic, window, [
+  { ...recoveryState, host: "running", pid: 1 },
+]);
+await waitFor(
+  () => document.querySelector(".host-recovery") === null,
+  "Host recovery modal did not clear after reconnect"
 );

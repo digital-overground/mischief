@@ -5,6 +5,7 @@ import path from "node:path";
 import { applyEdits, modify, parse } from "jsonc-parser/lib/esm/main.js";
 import * as vscode from "vscode";
 
+import { projectHue } from "../../shared/projects/project-color";
 import { isDefined, isNonEmpty, isRecord } from "./present";
 import {
   readWorkspaceSettings,
@@ -47,7 +48,6 @@ const WINDOW_KEYS = new Set<string>([
   ...WINDOW_BACKGROUND_KEYS,
   ...WINDOW_FOREGROUND_KEYS,
 ]);
-const PROJECT_HUES = [0, 35, 60, 120, 180, 225, 285] as const;
 const WORKSPACE_VARIANTS = [
   { hue: -12, neutral: 0.12 },
   { hue: -8, neutral: 0.24 },
@@ -220,13 +220,8 @@ export const workspaceColorOverrides = (
     return undefined;
   }
 
-  const projectHash = hash(projectPath);
+  const baseHue = projectHue(projectPath);
   const workspaceHash = hash(workspacePath);
-  const baseHue =
-    PROJECT_HUES[projectHash.readUInt32BE(0) % PROJECT_HUES.length];
-  if (baseHue === undefined) {
-    return undefined;
-  }
   const linked = workspacePath !== projectPath;
   const variant = linked
     ? WORKSPACE_VARIANTS[

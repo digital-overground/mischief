@@ -1,0 +1,156 @@
+.prototype-shell {
+  height: 100vh;
+  padding-bottom: 54px;
+}
+.prototype-nav {
+  height: 100%;
+  overflow: auto;
+  padding: 16px 10px;
+}
+.prototype-nav header,
+.prototype-nav h2,
+.prototype-workspace-heading,
+.prototype-thread {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.prototype-nav header {
+  justify-content: space-between;
+  padding-inline: 8px;
+  color: var(--hl-fg-dim);
+  font-weight: 600;
+}
+.prototype-nav h2 {
+  margin: 18px 8px 8px;
+  font-size: 15px;
+}
+.prototype-nav h2 svg {
+  width: 17px;
+  height: 17px;
+}
+.prototype-workspace {
+  margin: 4px 0 4px 8px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.prototype-workspace[data-current="true"] {
+  border-color: var(--hl-border);
+  background: var(--hl-bg-alt);
+}
+.prototype-workspace-heading {
+  align-items: start;
+  gap: 0;
+}
+.prototype-nav button {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.prototype-nav button:hover,
+.prototype-nav [aria-current="true"],
+.prototype-nav [aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.prototype-toggle {
+  flex: none;
+  width: 22px;
+  min-height: 26px;
+  padding-inline: 6px;
+}
+.prototype-nav .prototype-workspace-name {
+  flex: 1;
+  min-width: 0;
+  min-height: 26px;
+  padding: 4px 5px;
+  overflow-wrap: anywhere;
+}
+.prototype-badge {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--hl-border);
+  border-radius: 4px;
+  color: var(--hl-fg-dim);
+  font-size: 10px;
+  font-weight: 600;
+}
+.prototype-nav small,
+.prototype-detail small {
+  display: block;
+  color: var(--hl-fg-dim);
+  font-size: 11px;
+}
+.prototype-threads {
+  margin-inline-start: 24px;
+}
+.prototype-threads p {
+  margin: 4px 6px;
+  color: var(--hl-fg-dim);
+  font-size: 11px;
+}
+.prototype-nav .prototype-thread {
+  width: 100%;
+  padding: 5px 6px;
+}
+.prototype-thread > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prototype-discovered {
+  margin: 10px 8px 0 16px;
+}
+.prototype-discovered summary {
+  cursor: pointer;
+  color: var(--hl-fg-dim);
+}
+.prototype-tabs {
+  display: grid;
+  gap: 3px;
+  margin: 10px 8px;
+}
+.prototype-tabs button {
+  padding: 5px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prototype-nav h3 {
+  margin: 20px 8px 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.prototype-detail {
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.prototype-path {
+  color: var(--hl-fg-dim);
+  font-family: var(--mischief-mono-font);
+}
+.prototype-switcher {
+  position: fixed;
+  inset: auto 0 0;
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px;
+  border-top: 1px solid var(--hl-border);
+  background: var(--hl-bg-alt);
+}
+.prototype-switcher a {
+  padding: 6px 9px;
+  border-radius: 4px;
+  color: inherit;
+  text-decoration: none;
+}
+.prototype-switcher a:hover,
+.prototype-switcher [aria-current="page"] {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}

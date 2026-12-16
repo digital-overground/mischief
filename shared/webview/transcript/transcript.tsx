@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { Icon } from "../../icons/icon";
@@ -20,10 +20,13 @@ const nonEmpty = (value: string | undefined, fallback: string): string =>
 const fileReference =
   /^(?:[A-Za-z0-9_@.+~-]+\/)*[A-Za-z0-9_@.+~-]+\.[A-Za-z0-9_+-]+(?::[1-9]\d*)?$/u;
 const linkFileReferences = (html: string): string =>
-  html.replaceAll(/<code>(?<path>[^<\s]+)<\/code>/gu, (source, path: string) =>
-    fileReference.test(path)
-      ? `<a class="transcript-file" href="${path.replace(":", "#L")}"><code>${path}</code></a>`
-      : source
+  // Match existing anchors as a unit so inline code cannot replace their href.
+  html.replaceAll(
+    /<a\b[^>]*>[\s\S]*?<\/a>|<code>(?<path>[^<\s]+)<\/code>/gu,
+    (source, path: string | undefined) =>
+      path !== undefined && fileReference.test(path)
+        ? `<a class="transcript-file" href="${path.replace(":", "#L")}"><code>${path}</code></a>`
+        : source
   );
 
 const PlainBody = ({
@@ -61,6 +64,41 @@ const PlainBody = ({
   );
 };
 
+const renderMermaidBlocks = async (blocks: NodeListOf<HTMLElement>) => {
+  try {
+    const { renderMermaidSVG } = await import("beautiful-mermaid");
+    for (const code of blocks) {
+      const source = code.textContent ?? "";
+      const pre = code.parentElement;
+      // shortcut: bound synchronous layout work; move large diagrams off-thread if needed.
+      if (!code.isConnected || pre === null || source.length > 8000) {
+        continue;
+      }
+      try {
+        const image = document.createElement("img");
+        image.addEventListener(
+          "error",
+          () => {
+            image.replaceWith(pre);
+          },
+          { once: true }
+        );
+        image.alt = "Mermaid diagram";
+        image.className = "transcript-diagram";
+        const { backgroundColor: bg, color: fg } = getComputedStyle(pre);
+        const svg = renderMermaidSVG(source, { bg, fg });
+        // An image keeps generated SVG markup out of the webview document.
+        image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+        pre.replaceWith(image);
+      } catch {
+        // Unsupported or incomplete diagrams stay visible as source.
+      }
+    }
+  } catch {
+    // Keep the source usable if the renderer cannot load.
+  }
+};
+
 const MarkdownBody = ({
   className = "body markdown",
   item,
@@ -69,10 +107,29 @@ const MarkdownBody = ({
   item: RenderedTranscriptItem;
 }): React.JSX.Element => {
   const dispatch = useTranscriptAction();
-  return isNonEmpty(item.html) ? (
+  const body = useRef<HTMLDivElement>(null);
+  const { html } = item;
+  useEffect(() => {
+    const blocks = body.current?.querySelectorAll<HTMLElement>(
+      "pre > code.language-mermaid"
+    );
+    // Avoid laying out every intermediate chunk of a streaming diagram.
+    const timer =
+      blocks !== undefined && blocks.length > 0
+        ? window.setTimeout(() => {
+            // oxlint-disable-next-line no-void -- Rendering handles errors locally and must not block the timer callback.
+            void renderMermaidBlocks(blocks);
+          }, 250)
+        : undefined;
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [html]);
+  return isNonEmpty(html) ? (
     <div
       className={className}
-      dangerouslySetInnerHTML={{ __html: linkFileReferences(item.html) }}
+      dangerouslySetInnerHTML={{ __html: linkFileReferences(html) }}
+      ref={body}
       onClick={(event) => {
         if (!(event.target instanceof Element)) {
           return;
@@ -1026,6 +1083,9 @@ export const Transcript = ({
   selectedSetupOptions,
   setup,
   visibleCount,
+  writeClipboard = async (text) => {
+    await navigator.clipboard.writeText(text);
+  },
 }: {
   onAction: TranscriptActionHandler;
   onCopied: () => void;
@@ -1034,17 +1094,33 @@ export const Transcript = ({
   selectedSetupOptions: string[];
   setup?: RenderedSetupStep;
   visibleCount: number;
+  writeClipboard?: (text: string) => Promise<void>;
 }): React.JSX.Element => {
-  const onTranscriptHighlight = async (): Promise<void> => {
+  const onTranscriptHighlight = async (
+    transcript: HTMLElement
+  ): Promise<void> => {
     const selection = window.getSelection();
     const text = selection?.toString();
-    if (selection && isNonEmpty(text)) {
-      await navigator.clipboard.writeText(text);
-      setTimeout(() => {
-        selection.removeAllRanges();
-      }, 0);
-      onCopied();
+    if (
+      !selection ||
+      !isNonEmpty(text) ||
+      !transcript.contains(selection.anchorNode) ||
+      !transcript.contains(selection.focusNode)
+    ) {
+      return;
     }
+    try {
+      await writeClipboard(text);
+    } catch {
+      // Leave the text selected so the user can still copy it manually.
+      return;
+    }
+    setTimeout(() => {
+      if (selection.toString() === text) {
+        selection.removeAllRanges();
+      }
+    }, 0);
+    onCopied();
   };
   const items = selected?.items.filter((item) => item.kind !== "plan") ?? [];
   let content: ReactNode;
@@ -1090,8 +1166,8 @@ export const Transcript = ({
     <TranscriptActions value={onAction}>
       <div
         id="transcript"
-        onMouseUp={() => {
-          void onTranscriptHighlight();
+        onMouseUp={(event) => {
+          void onTranscriptHighlight(event.currentTarget);
         }}
       >
         {content}

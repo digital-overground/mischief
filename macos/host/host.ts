@@ -12,6 +12,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 
+import { isThreadClient } from "../../shared/threads/record.js";
 import {
   sourceBranches,
   getGitHubIssueRepository,
@@ -19,6 +20,7 @@ import {
 import { HostAcpManager } from "./acp-manager.js";
 import { userShellEnvironment } from "./acp.js";
 import { HostAgentInstaller } from "./agent-installer.js";
+import { HostAppSettings } from "./app-settings.js";
 import { workspaceContextItems } from "./context.js";
 import {
   activateWorkspace,
@@ -26,9 +28,18 @@ import {
   selectThread,
   snapshot,
 } from "./library.js";
+import {
+  openNotifiedThread,
+  openThreadInVSCode,
+  parseNotification,
+  postNotification,
+  postThreadNotification,
+  takeNotificationResponse,
+} from "./notification.js";
 import { writeClient } from "./output.js";
 import { acquireHostOwnership, acquireProfileOwnership } from "./ownership.js";
 import {
+  activateDiscoveredWorkspace,
   activeProject,
   projectCreate,
   projectIssues,
@@ -37,6 +48,7 @@ import {
   workspaceStatuses,
 } from "./projects.js";
 import { HostThreads } from "./threads.js";
+import type { ThreadNotice } from "./threads.js";
 
 interface ProjectChoice {
   command: string;
@@ -84,6 +96,21 @@ const state = (): void => {
   send({ badge, pid: process.pid, type: "state", view });
 };
 
+const notifyThread = async (
+  notice: ThreadNotice,
+  { id, name, workspace }: { id: string; name: string; workspace: string },
+  preview?: string
+): Promise<void> => {
+  if (process.env.MISCHIEF_DISABLE_THREAD_NOTIFICATIONS === "1") {
+    return;
+  }
+  const library = await snapshot(process.env.MISCHIEF_PROFILE_DB);
+  const location = library.workspaces.find((item) => item.path === workspace);
+  if (location) {
+    await postThreadNotification(notice, { id, name }, location, preview);
+  }
+};
+
 const refresh = async (): Promise<void> => {
   if (refreshing) {
     return;
@@ -91,7 +118,7 @@ const refresh = async (): Promise<void> => {
   refreshing = true;
   try {
     const library = await snapshot(process.env.MISCHIEF_PROFILE_DB);
-    const attentionIds =
+    const attention =
       hostThreads
         ?.snapshot()
         .filter(
@@ -100,16 +127,9 @@ const refresh = async (): Promise<void> => {
               (workspace) => workspace.path === thread.workspace
             ) &&
             (thread.status === "waiting" || thread.status === "error")
-        )
-        .map((thread) => thread.id) ?? [];
-    const current = {
-      ...library,
-      attention: attentionIds.length,
-      attentionIds,
-    };
+        ).length ?? 0;
+    const current = { ...library, attention };
     if (JSON.stringify(current) !== JSON.stringify(previous)) {
-      const old = new Set(previous?.attentionIds ?? current.attentionIds);
-      const newIds = current.attentionIds.filter((id) => !old.has(id));
       previous = current;
       badge = current.attention;
       state();
@@ -118,15 +138,6 @@ const refresh = async (): Promise<void> => {
         type: "library",
         workspaces: current.workspaces,
       });
-      for (const id of newIds) {
-        const thread = hostThreads?.snapshot().find((item) => item.id === id);
-        const workspace = current.workspaces.find(
-          (w) => w.path === thread?.workspace
-        );
-        if (workspace) {
-          send({ threadId: id, type: "attention", workspace: workspace.path });
-        }
-      }
     }
   } catch (error) {
     process.stderr.write(`Profile read failed: ${String(error)}\n`);
@@ -235,6 +246,7 @@ const command = (
   acp?: HostAcpManager,
   threads?: HostThreads,
   installer?: HostAgentInstaller,
+  appSettings?: HostAppSettings,
   reply: (message: unknown) => void = send
 ): void => {
   if (
@@ -249,6 +261,7 @@ const command = (
   }
   const candidate = "path" in message ? message.path : undefined;
   const threadId = "threadId" in message ? message.threadId : undefined;
+  const client = "client" in message ? message.client : undefined;
   const requestId = "requestId" in message ? message.requestId : undefined;
   const respond = (operation: () => unknown): void => {
     if (typeof requestId !== "string" || requestId.length > 128) {
@@ -289,6 +302,30 @@ const command = (
     return choice;
   };
   switch (message.action) {
+    case "appSettings": {
+      respond(() => {
+        if (!appSettings) {
+          throw new Error("Mischief Settings are unavailable");
+        }
+        return appSettings.snapshot();
+      });
+      break;
+    }
+    case "setAppSetting": {
+      respond(() => {
+        if (!appSettings) {
+          throw new Error("Mischief Settings are unavailable");
+        }
+        const settings = appSettings.set(
+          "key" in message ? message.key : undefined,
+          "value" in message ? message.value : undefined,
+          "onlyIfUnset" in message && message.onlyIfUnset === true
+        );
+        send({ settings, type: "appSettings" });
+        return settings;
+      });
+      break;
+    }
     case "workspaceContext": {
       respond(async () => {
         if (typeof candidate !== "string" || candidate.length > 4096) {
@@ -311,6 +348,18 @@ const command = (
       respond(
         async () => await workspaceStatuses(process.env.MISCHIEF_PROFILE_DB)
       );
+      break;
+    }
+    case "workspaceActivateDiscovered": {
+      respond(async () => {
+        const profile = process.env.MISCHIEF_PROFILE_DB;
+        if (typeof candidate !== "string" || candidate.length > 4096) {
+          throw new TypeError("Invalid Workspace path");
+        }
+        await activateDiscoveredWorkspace(candidate, profile);
+        await refresh();
+        return true;
+      });
       break;
     }
     case "projectPreview": {
@@ -412,6 +461,9 @@ const command = (
       break;
     }
     case "agentHistory": {
+      const paged = "paged" in message && message.paged === true;
+      const cursor = "cursor" in message ? message.cursor : undefined;
+      const pageSize = "pageSize" in message ? message.pageSize : undefined;
       respond(async () => {
         if (
           !acp ||
@@ -421,7 +473,27 @@ const command = (
         ) {
           throw new TypeError("Invalid Agent history request");
         }
-        return await acp.history(agentId, cwd);
+        if (!paged) {
+          return await acp.history(agentId, cwd);
+        }
+        if (
+          cursor !== undefined &&
+          (typeof cursor !== "string" ||
+            cursor.length === 0 ||
+            cursor.length > 4096)
+        ) {
+          throw new TypeError("Invalid Thread History cursor");
+        }
+        if (
+          pageSize !== undefined &&
+          (typeof pageSize !== "number" ||
+            !Number.isSafeInteger(pageSize) ||
+            pageSize < 1 ||
+            pageSize > 50)
+        ) {
+          throw new TypeError("Invalid Thread History page size");
+        }
+        return await acp.historyPage(agentId, cwd, cursor, pageSize);
       });
       break;
     }
@@ -477,11 +549,17 @@ const command = (
           !threads ||
           typeof threadId !== "string" ||
           typeof text !== "string" ||
-          text.length > 1_000_000
+          text.length > 1_000_000 ||
+          (client !== undefined && !isThreadClient(client))
         ) {
           throw new TypeError("Invalid Thread prompt request");
         }
-        return await threads.prompt(threadId, text, promptImages(images));
+        return await threads.prompt(
+          threadId,
+          text,
+          promptImages(images),
+          client
+        );
       });
       break;
     }
@@ -545,10 +623,14 @@ const command = (
     }
     case "threadRetry": {
       respond(async () => {
-        if (!threads || typeof threadId !== "string") {
+        if (
+          !threads ||
+          typeof threadId !== "string" ||
+          (client !== undefined && !isThreadClient(client))
+        ) {
           throw new TypeError("Invalid Thread retry request");
         }
-        await threads.retry(threadId);
+        await threads.retry(threadId, client);
         return {};
       });
       break;
@@ -613,6 +695,26 @@ const command = (
       send({ type: "notify", view: "diagnostic" });
       break;
     }
+    case "postNotification": {
+      respond(async () => {
+        const notificationId = await postNotification(
+          parseNotification(
+            "notification" in message ? message.notification : undefined
+          )
+        );
+        return { notificationId };
+      });
+      break;
+    }
+    case "takeNotificationResponse": {
+      respond(
+        async () =>
+          await takeNotificationResponse(
+            "notificationId" in message ? message.notificationId : undefined
+          )
+      );
+      break;
+    }
     case "refresh": {
       refresh().catch((error: unknown) => {
         process.stderr.write(`${String(error)}\n`);
@@ -647,6 +749,32 @@ const command = (
       ) {
         send({ path: candidate, type: "openWorkspace" });
       }
+      break;
+    }
+    case "openNotifiedThread":
+    case "openThreadInVSCode": {
+      const routeByClient = message.action === "openNotifiedThread";
+      respond(async () => {
+        const thread =
+          typeof threadId === "string"
+            ? threads
+                ?.snapshot()
+                .find(
+                  (record) => record.id.toLowerCase() === threadId.toLowerCase()
+                )
+            : undefined;
+        if (!thread) {
+          throw new Error("Thread no longer exists");
+        }
+        if (routeByClient) {
+          return await openNotifiedThread(
+            thread,
+            process.env.MISCHIEF_PROFILE_DB
+          );
+        }
+        await openThreadInVSCode(thread, process.env.MISCHIEF_PROFILE_DB);
+        return {};
+      });
       break;
     }
     case "openThread": {
@@ -709,6 +837,7 @@ const startDaemon = async (): Promise<void> => {
     process.env.MISCHIEF_HOST_PROFILE ?? path.join(parent, "profile");
   const releaseProfile = await acquireProfileOwnership(profilePath);
   const installer = new HostAgentInstaller(profilePath);
+  const appSettings = new HostAppSettings(profilePath);
   let threads: HostThreads | undefined;
   const acp = new HostAcpManager(profilePath, (event) => {
     if (threads) {
@@ -718,10 +847,21 @@ const startDaemon = async (): Promise<void> => {
     }
   });
   try {
-    threads = await HostThreads.open(profilePath, acp, (event) => {
-      send(event);
-      void refresh();
-    });
+    threads = await HostThreads.open(
+      profilePath,
+      acp,
+      (event) => {
+        send(event);
+        void refresh();
+      },
+      (notice, thread, preview) => {
+        notifyThread(notice, thread, preview).catch((error: unknown) => {
+          process.stderr.write(
+            `Could not notify for Thread ${thread.id}: ${String(error)}\n`
+          );
+        });
+      }
+    );
     hostThreads = threads;
   } catch (error) {
     await releaseProfile();
@@ -755,7 +895,7 @@ const startDaemon = async (): Promise<void> => {
         }
         clientPending = clientPending.slice(end + 1);
         if (accepted) {
-          command(message, acp, threads, installer, (response) => {
+          command(message, acp, threads, installer, appSettings, (response) => {
             writeClient(client, `${JSON.stringify(response)}\n`);
           });
         } else {
@@ -776,11 +916,15 @@ const startDaemon = async (): Promise<void> => {
           clients.add(client);
           writeClient(
             client,
-            `${JSON.stringify({ features: ["projects", "workspaceContext"], type: "hello", version: 1 })}\n`
+            `${JSON.stringify({ features: ["projects", "workspaceContext", "workspaceActivateDiscovered"], type: "hello", version: 1 })}\n`
           );
           writeClient(
             client,
             `${JSON.stringify({ badge, pid: process.pid, type: "state", view })}\n`
+          );
+          writeClient(
+            client,
+            `${JSON.stringify({ settings: appSettings.snapshot(), type: "appSettings" })}\n`
           );
           if (previous) {
             writeClient(
