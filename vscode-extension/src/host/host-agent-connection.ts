@@ -5,6 +5,8 @@ import type {
   SessionUpdate,
 } from "@agentclientprotocol/sdk";
 
+import { ThreadTranscript } from "../../../shared/acp/transcript-restore";
+import type { TranscriptEvent } from "../../../shared/acp/transcript-restore";
 import { isAgentId } from "../../../shared/threads/record";
 import type { AgentId } from "../agents/update";
 import {
@@ -22,7 +24,6 @@ import type {
   AgentConnectionFactory,
   AgentHandlers,
   AgentHistoryEntry,
-  AgentPromptResult,
   AgentSession,
   AgentUpdate,
   PromptImage,
@@ -30,6 +31,7 @@ import type {
 import type { HostEvent } from "./host-client";
 
 interface HostTransport {
+  supports?: (feature: string) => boolean | undefined;
   onEvent: (listener: (event: HostEvent) => void) => () => void;
   request: (
     action: string,
@@ -51,11 +53,6 @@ interface HostThread {
   };
   sessionId?: string;
   workspace: string;
-}
-
-interface PendingPrompt {
-  reject: (error: Error) => void;
-  resolve: (result: AgentPromptResult) => void;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -117,29 +114,6 @@ const hostThread = (value: unknown): HostThread => {
   };
 };
 
-const transcriptPage = (
-  value: unknown
-): { cursor: number | null; events: unknown[] } => {
-  if (
-    !isRecord(value) ||
-    !Array.isArray(value.events) ||
-    (value.cursor !== null &&
-      (typeof value.cursor !== "number" ||
-        !Number.isSafeInteger(value.cursor) ||
-        value.cursor < 0))
-  ) {
-    throw new Error("Mischief Host returned an invalid transcript page");
-  }
-  return { cursor: value.cursor, events: value.events };
-};
-
-const promptId = (value: unknown): string => {
-  if (!isRecord(value) || typeof value.promptId !== "string") {
-    throw new Error("Mischief Host returned an invalid prompt result");
-  }
-  return value.promptId;
-};
-
 const unsupported = async (operation: string): Promise<never> =>
   await Promise.reject(
     new Error(`Mischief Host does not support ${operation} yet`)
@@ -168,10 +142,11 @@ const agentSession = (thread: HostThread): AgentSession => {
 class HostAgentCoordinator {
   private readonly connections = new Set<HostAgentConnection>();
   private readonly deferredInteractions = new Map<string, HostEvent>();
-  private readonly completed = new Map<string, AgentPromptResult | Error>();
   private readonly extensions?: (agentId: AgentId) => AcpExtension | undefined;
-  private readonly interactions = new Set<string>();
-  private readonly pending = new Map<string, PendingPrompt>();
+  private readonly interactions = new Map<
+    string,
+    { connection: HostAgentConnection; event: HostEvent }
+  >();
   private readonly surfacedErrors = new Set<string>();
   private readonly threads = new Map<string, HostThread>();
   readonly transport: HostTransport;
@@ -204,6 +179,12 @@ class HostAgentCoordinator {
 
   remove(connection: HostAgentConnection): void {
     this.connections.delete(connection);
+    for (const [id, pending] of this.interactions) {
+      if (pending.connection === connection) {
+        this.interactions.delete(id);
+        this.deferredInteractions.set(id, pending.event);
+      }
+    }
   }
 
   attached(connection: HostAgentConnection): void {
@@ -237,48 +218,6 @@ class HostAgentCoordinator {
     this.threads.set(thread.id, thread);
   }
 
-  replay(threadId: string, events: unknown[]): void {
-    for (const event of events) {
-      this.transcriptUpdate(threadId, event);
-      if (isRecord(event)) {
-        this.update({ ...event, type: "acpUpdate" });
-      }
-    }
-  }
-
-  olderUpdates(threadId: string, events: unknown[]): AgentUpdate[] {
-    return events.flatMap((event) => {
-      const update = this.transcriptUpdate(threadId, event);
-      return update ? [update] : [];
-    });
-  }
-
-  private transcriptUpdate(
-    threadId: string,
-    event: unknown
-  ): AgentUpdate | undefined {
-    if (
-      !isRecord(event) ||
-      event.type !== "acpUpdate" ||
-      event.threadId !== threadId ||
-      !isRecord(event.update) ||
-      typeof event.update.sessionUpdate !== "string"
-    ) {
-      throw new TypeError(
-        "Mischief Host returned an invalid Thread transcript"
-      );
-    }
-    const thread = this.threads.get(threadId);
-    // The signed Host forwards SDK-parsed session updates over the private protocol.
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated protocol envelope above.
-    const update = event.update as SessionUpdate;
-    return translateSessionUpdate(
-      update,
-      isRecord(event.meta) ? event.meta : undefined,
-      thread ? this.extension(thread.agentId) : undefined
-    );
-  }
-
   hasThread(id: string): boolean {
     return this.threads.has(id);
   }
@@ -293,21 +232,6 @@ class HostAgentCoordinator {
 
   extension(agentId: AgentId): AcpExtension | undefined {
     return this.extensions?.(agentId);
-  }
-
-  async waitForPrompt(id: string): Promise<AgentPromptResult> {
-    const completed = this.completed.get(id);
-    if (completed) {
-      this.completed.delete(id);
-      if (completed instanceof Error) {
-        throw completed;
-      }
-      return completed;
-    }
-    // oxlint-disable-next-line promise/avoid-new -- completion arrives asynchronously from the Host by prompt ID.
-    return await new Promise<AgentPromptResult>((resolve, reject) => {
-      this.pending.set(id, { reject, resolve });
-    });
   }
 
   // oxlint-disable-next-line complexity -- one protocol boundary dispatches the complete Host event union.
@@ -357,26 +281,12 @@ class HostAgentCoordinator {
         }
         break;
       }
-      case "threadPromptComplete": {
-        if (
-          typeof event.promptId === "string" &&
-          (event.stopReason === "completed" || event.stopReason === "cancelled")
-        ) {
-          this.completePrompt(event.promptId, { stopReason: event.stopReason });
-        }
-        break;
-      }
-      case "threadPromptError": {
-        if (
-          typeof event.promptId === "string" &&
-          typeof event.message === "string"
-        ) {
-          this.failPrompt(event.promptId, new Error(event.message));
-        }
-        break;
-      }
       case "acpUpdate": {
-        this.update(event);
+        if ("transcriptPosition" in event) {
+          this.connectionFor(event)?.liveTranscript(event);
+        } else {
+          this.update(event);
+        }
         break;
       }
       case "acpPermission": {
@@ -474,7 +384,8 @@ class HostAgentCoordinator {
     ) {
       return;
     }
-    this.interactions.add(event.interactionId);
+    const pending = { connection, event };
+    this.interactions.set(event.interactionId, pending);
     try {
       // The signed Host receives this request from the ACP SDK before forwarding it.
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- required request fields are checked above.
@@ -483,7 +394,7 @@ class HostAgentCoordinator {
         ...permissionRequest(request),
         id: event.interactionId,
       });
-      if (!this.interactions.has(event.interactionId)) {
+      if (this.interactions.get(event.interactionId) !== pending) {
         return;
       }
       await this.transport.request("acpRespondPermission", {
@@ -491,7 +402,7 @@ class HostAgentCoordinator {
         response: permissionResponse(response),
       });
     } catch (error) {
-      if (!this.interactions.has(event.interactionId)) {
+      if (this.interactions.get(event.interactionId) !== pending) {
         return;
       }
       connection.handlers.error(
@@ -510,7 +421,9 @@ class HostAgentCoordinator {
         );
       }
     } finally {
-      this.interactions.delete(event.interactionId);
+      if (this.interactions.get(event.interactionId) === pending) {
+        this.interactions.delete(event.interactionId);
+      }
     }
   }
 
@@ -531,7 +444,8 @@ class HostAgentCoordinator {
     ) {
       return;
     }
-    this.interactions.add(event.interactionId);
+    const pending = { connection, event };
+    this.interactions.set(event.interactionId, pending);
     try {
       // The signed Host receives this request from the ACP SDK before forwarding it.
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- form request envelope is checked above.
@@ -543,7 +457,7 @@ class HostAgentCoordinator {
         ...elicitationRequest(request),
         id: event.interactionId,
       });
-      if (!this.interactions.has(event.interactionId)) {
+      if (this.interactions.get(event.interactionId) !== pending) {
         return;
       }
       await this.transport.request("acpRespondElicitation", {
@@ -551,7 +465,7 @@ class HostAgentCoordinator {
         response: elicitationResponse(request, response),
       });
     } catch (error) {
-      if (!this.interactions.has(event.interactionId)) {
+      if (this.interactions.get(event.interactionId) !== pending) {
         return;
       }
       connection.handlers.error(
@@ -570,46 +484,15 @@ class HostAgentCoordinator {
         );
       }
     } finally {
-      this.interactions.delete(event.interactionId);
-    }
-  }
-
-  private completePrompt(id: string, result: AgentPromptResult): void {
-    const pending = this.pending.get(id);
-    if (pending) {
-      this.pending.delete(id);
-      pending.resolve(result);
-    } else {
-      this.rememberCompletion(id, result);
-    }
-  }
-
-  private failPrompt(id: string, error: Error): void {
-    const pending = this.pending.get(id);
-    if (pending) {
-      this.pending.delete(id);
-      pending.reject(error);
-    } else {
-      this.rememberCompletion(id, error);
-    }
-  }
-
-  private rememberCompletion(
-    id: string,
-    result: AgentPromptResult | Error
-  ): void {
-    this.completed.set(id, result);
-    if (this.completed.size > 1000) {
-      const oldest = this.completed.keys().next().value;
-      if (typeof oldest === "string") {
-        this.completed.delete(oldest);
+      if (this.interactions.get(event.interactionId) === pending) {
+        this.interactions.delete(event.interactionId);
       }
     }
   }
 }
 
 class HostAgentConnection implements AgentConnection {
-  private cursor: number | null = null;
+  private transcript?: ThreadTranscript;
   readonly agentId: AgentId;
   readonly handlers: AgentHandlers;
   private readonly coordinator: HostAgentCoordinator;
@@ -671,73 +554,174 @@ class HostAgentConnection implements AgentConnection {
       );
       this.coordinator.remember(known);
     }
-    const thread = hostThread(
-      await this.coordinator.transport.request("threadLoad", {
-        threadId: known.id,
-      })
+    if (
+      this.coordinator.transport.supports?.("positionedTranscript") === false
+    ) {
+      throw new Error(
+        "Installed Host lacks transcript restore support. Update the Host when no turns are active."
+      );
+    }
+    this.transcript?.dispose();
+    this.threadId = known.id;
+    const restore = new ThreadTranscript(known.id);
+    this.transcript = restore;
+    let loaded: HostThread | undefined;
+    await restore.restore(
+      async (signal) => {
+        const thread = hostThread(
+          await this.coordinator.transport.request("threadLoad", {
+            threadId: known.id,
+          })
+        );
+        signal.throwIfAborted();
+        if (thread.id !== known.id) {
+          throw new Error("Mischief Host loaded another Thread ID");
+        }
+        this.assign(thread);
+        if (thread.name !== undefined) {
+          this.syncTitle(thread.name, thread.manualName === true);
+        }
+        loaded = thread;
+        return await this.coordinator.transport.request("threadTranscript", {
+          threadId: thread.id,
+        });
+      },
+      (events) => {
+        for (const event of events) {
+          this.presentTranscript(event);
+        }
+      }
     );
-    if (thread.id !== known.id) {
-      throw new Error("Mischief Host loaded another Thread ID");
+    if (this.disposed || this.transcript !== restore || loaded === undefined) {
+      throw new Error("Thread transcript restore was interrupted");
     }
-    this.assign(thread);
-    if (thread.name !== undefined) {
-      this.syncTitle(thread.name, thread.manualName === true);
-    }
-    const hostError = this.coordinator.surfaceError(thread);
+    const hostError = this.coordinator.surfaceError(loaded);
     if (hostError !== undefined) {
       throw new Error(hostError);
     }
-    const page = transcriptPage(
-      await this.coordinator.transport.request("threadTranscript", {
-        threadId: thread.id,
-      })
-    );
-    this.cursor = page.cursor;
-    this.coordinator.replay(thread.id, page.events);
-    return agentSession(thread);
+    return agentSession(loaded);
+  }
+
+  resetTranscript(): void {
+    this.transcript?.dispose();
+    this.transcript = undefined;
   }
 
   hasOlder(): boolean {
-    return this.cursor !== null;
+    return this.transcript?.hasOlder === true;
   }
 
   async older(): Promise<{ hasOlder: boolean; updates: AgentUpdate[] }> {
     this.requireActive();
-    const { cursor } = this;
-    if (cursor === null || this.threadId === undefined) {
-      return { hasOlder: false, updates: [] };
-    }
-    const page = transcriptPage(
-      await this.coordinator.transport.request("threadTranscript", {
-        cursor,
-        threadId: this.threadId,
-      })
-    );
-    if (page.cursor !== null && page.cursor >= cursor) {
-      throw new Error(
-        "Mischief Host returned a non-advancing transcript cursor"
+    const { threadId } = this;
+    const updates: AgentUpdate[] = [];
+    if (this.transcript && threadId !== undefined) {
+      await this.transcript.older(
+        async (_signal, cursor) =>
+          await this.coordinator.transport.request("threadTranscript", {
+            cursor,
+            threadId,
+          }),
+        (events) => {
+          for (const event of events) {
+            const update = this.translateTranscript(event);
+            if (update) {
+              updates.push(update);
+            }
+          }
+        }
       );
     }
-    const updates = this.coordinator.olderUpdates(this.threadId, page.events);
-    this.cursor = page.cursor;
     return { hasOlder: this.hasOlder(), updates };
   }
 
-  async prompt(
-    sessionId: string,
-    text: string,
-    images: PromptImage[]
-  ): Promise<AgentPromptResult> {
-    this.requireSession(sessionId);
-    const id = promptId(
-      await this.coordinator.transport.request("threadPrompt", {
-        client: "vscode",
-        images,
-        text,
-        threadId: this.threadId,
-      })
+  liveTranscript(value: HostEvent): void {
+    if (this.threadId !== undefined) {
+      this.transcript ??= new ThreadTranscript(this.threadId);
+      const event = this.transcript.live(value);
+      if (event) {
+        this.presentTranscript(event);
+      }
+    }
+  }
+
+  private presentTranscript(event: TranscriptEvent): void {
+    const update = this.translateTranscript(event);
+    if (update) {
+      this.handlers.update(update);
+    }
+  }
+
+  private translateTranscript(event: TranscriptEvent): AgentUpdate | undefined {
+    // The signed Host forwards SDK-parsed updates inside the validated transcript envelope.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the Host keeps the SDK value unchanged.
+    const update = event.update as SessionUpdate;
+    return translateSessionUpdate(
+      update,
+      isRecord(event.meta) ? event.meta : undefined,
+      this.coordinator.extension(this.agentId)
     );
-    return await this.coordinator.waitForPrompt(id);
+  }
+
+  async submit(
+    cwd: string,
+    text: string,
+    images: PromptImage[],
+    start: boolean
+  ): Promise<void> {
+    this.cwd = cwd;
+    await this.threadCommand("threadPrompt", {
+      client: "vscode",
+      images,
+      text,
+      ...(start ? { agentId: this.agentId, cwd } : {}),
+    });
+  }
+
+  async reserve(cwd: string): Promise<void> {
+    this.cwd = cwd;
+    await this.threadCommand("threadCreate", {
+      agentId: this.agentId,
+      cwd,
+      deferSession: true,
+    });
+  }
+
+  async retry(): Promise<void> {
+    await this.threadCommand("threadRetry", { client: "vscode" });
+  }
+
+  async stop(): Promise<void> {
+    await this.threadCommand("threadCancel");
+  }
+
+  async steer(
+    operation: "clear" | "remove" | "send",
+    queuedId?: string
+  ): Promise<void> {
+    await this.threadCommand("threadSteer", { operation, promptId: queuedId });
+  }
+
+  private async threadCommand(
+    action: string,
+    fields?: Record<string, unknown>
+  ): Promise<void> {
+    this.requireActive();
+    if (
+      action !== "threadCancel" &&
+      this.coordinator.transport.supports?.("hostTurnQueue") === false
+    ) {
+      throw new Error(
+        "Installed Host lacks Thread turn support. Update the Host when no turns are active."
+      );
+    }
+    if (this.threadId === undefined) {
+      throw new Error("Mischief Host Thread is not loaded");
+    }
+    await this.coordinator.transport.request(action, {
+      ...fields,
+      threadId: this.threadId,
+    });
   }
 
   async authenticate(methodId: string): Promise<void> {
@@ -884,6 +868,7 @@ class HostAgentConnection implements AgentConnection {
       return;
     }
     this.disposed = true;
+    this.transcript?.dispose();
     this.coordinator.remove(this);
   }
 

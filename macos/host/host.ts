@@ -514,20 +514,24 @@ const command = (
       break;
     }
     case "threadCreate": {
+      const deferSession =
+        "deferSession" in message ? message.deferSession : false;
       respond(async () => {
         if (
           !threads ||
           typeof agentId !== "string" ||
           agentId.length > 128 ||
           typeof cwd !== "string" ||
-          cwd.length > 4096
+          cwd.length > 4096 ||
+          typeof deferSession !== "boolean"
         ) {
           throw new TypeError("Invalid Thread create request");
         }
         return await threads.create(
           agentId,
           cwd,
-          typeof threadId === "string" ? threadId : undefined
+          typeof threadId === "string" ? threadId : undefined,
+          deferSession
         );
       });
       break;
@@ -554,12 +558,47 @@ const command = (
         ) {
           throw new TypeError("Invalid Thread prompt request");
         }
+        let start: { agentId: string; workspace: string } | undefined;
+        if (agentId !== undefined || cwd !== undefined) {
+          if (
+            typeof agentId !== "string" ||
+            typeof cwd !== "string" ||
+            cwd.length > 4096
+          ) {
+            throw new TypeError("Invalid new Thread prompt request");
+          }
+          start = { agentId, workspace: cwd };
+        }
         return await threads.prompt(
           threadId,
           text,
           promptImages(images),
-          client
+          client,
+          start
         );
+      });
+      break;
+    }
+    case "threadSteer": {
+      const operation = "operation" in message ? message.operation : undefined;
+      const promptId = "promptId" in message ? message.promptId : undefined;
+      respond(async () => {
+        if (
+          !threads ||
+          typeof threadId !== "string" ||
+          (operation !== "clear" &&
+            operation !== "remove" &&
+            operation !== "send") ||
+          (operation !== "clear" && typeof promptId !== "string")
+        ) {
+          throw new TypeError("Invalid Thread steering request");
+        }
+        await threads.steer(
+          threadId,
+          operation,
+          typeof promptId === "string" ? promptId : undefined
+        );
+        return {};
       });
       break;
     }
@@ -916,7 +955,7 @@ const startDaemon = async (): Promise<void> => {
           clients.add(client);
           writeClient(
             client,
-            `${JSON.stringify({ features: ["projects", "workspaceContext", "workspaceActivateDiscovered"], type: "hello", version: 1 })}\n`
+            `${JSON.stringify({ features: ["hostTurnQueue", "positionedTranscript", "projects", "workspaceContext", "workspaceActivateDiscovered"], type: "hello", version: 1 })}\n`
           );
           writeClient(
             client,
@@ -936,6 +975,8 @@ const startDaemon = async (): Promise<void> => {
             client,
             `${JSON.stringify({ threads: threads.snapshot(), type: "threads" })}\n`
           );
+          writeClient(client, '{"type":"threadTranscriptsReset"}\n');
+          writeClient(client, '{"type":"threadQueuesReset"}\n');
           for (const queue of threads.queueSnapshots()) {
             writeClient(client, `${JSON.stringify(queue)}\n`);
           }

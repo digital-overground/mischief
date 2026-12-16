@@ -90,6 +90,7 @@ class FakeHost {
             agentId: "codex-acp",
             sessionId: "adopted-session",
             threadId: fields?.threadId,
+            transcriptPosition: fields?.cursor === undefined ? 1 : 0,
             type: "acpUpdate",
             update: {
               content: {
@@ -109,12 +110,6 @@ class FakeHost {
       if (fields?.text === "image" && !Array.isArray(fields.images)) {
         throw new Error("Missing images");
       }
-      this.emit({
-        promptId: "prompt-1",
-        stopReason: "completed",
-        threadId: THREAD_ID,
-        type: "threadPromptComplete",
-      });
       return await Promise.resolve({ position: 1, promptId: "prompt-1" });
     }
     return await Promise.resolve({});
@@ -178,6 +173,41 @@ describe("Host Agent connection", () => {
     ).toStrictEqual([]);
     expect(agentHandlers.error).not.toHaveBeenCalled();
     connection.dispose();
+  });
+
+  test("disconnecting the view does not answer a pending Host interaction", async () => {
+    const host = new FakeHost();
+    const agentHandlers = handlers();
+    let release: (() => void) | undefined;
+    vi.mocked(agentHandlers.elicitation).mockImplementation(
+      async () =>
+        // oxlint-disable-next-line promise/avoid-new -- release the view's local promise after disposal.
+        await new Promise<{ action: "cancel" }>((resolve) => {
+          release = () => {
+            resolve({ action: "cancel" });
+          };
+        })
+    );
+    const connection = hostConnectionFactory(host)(agentHandlers, "codex-acp", {
+      threadId: THREAD_ID,
+    });
+    host.emit({
+      interactionId: "question-1",
+      request: {
+        message: "Choose",
+        mode: "form",
+        requestedSchema: { properties: {}, type: "object" },
+        sessionId: "session-1",
+      },
+      threadId: THREAD_ID,
+      type: "acpElicitation",
+    });
+    expect(agentHandlers.elicitation).toHaveBeenCalledOnce();
+    connection.dispose();
+    release?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(host.requests).toStrictEqual([]);
   });
 
   test("does not restore an interaction completed before its Thread was attached", async () => {
@@ -301,6 +331,22 @@ describe("Host Agent connection", () => {
     connection.dispose();
   });
 
+  test("retries a submitted prompt by Thread ID without creating a session", async () => {
+    const host = new FakeHost();
+    const connection = hostConnectionFactory(host)(handlers(), "codex-acp", {
+      threadId: THREAD_ID,
+    });
+
+    await connection.retry?.();
+
+    expect(host.requests).toStrictEqual([
+      {
+        action: "threadRetry",
+        fields: { client: "vscode", threadId: THREAD_ID },
+      },
+    ]);
+  });
+
   test("creates, prompts, translates updates, and answers permissions", async () => {
     const host = new FakeHost();
     const agentHandlers = handlers();
@@ -323,8 +369,8 @@ describe("Host Agent connection", () => {
       sessionId: "session-1",
     });
     await expect(
-      connection.prompt("session-1", "hello", [])
-    ).resolves.toStrictEqual({ stopReason: "completed" });
+      connection.submit?.("/work", "hello", [], false)
+    ).resolves.toBeUndefined();
     expect(host.requests).toContainEqual({
       action: "threadPrompt",
       fields: {
@@ -380,15 +426,18 @@ describe("Host Agent connection", () => {
     });
     await expect(
       Promise.all([
-        connection.prompt("session-1", "image", [
-          { data: "data", mimeType: "image/png" },
-        ]),
+        connection.submit?.(
+          "/work",
+          "image",
+          [{ data: "data", mimeType: "image/png" }],
+          false
+        ),
         connection.setConfig("session-1", "model", "fast"),
         connection.authenticate?.("login"),
         connection.history("/work"),
       ])
     ).resolves.toStrictEqual([
-      { stopReason: "completed" },
+      undefined,
       undefined,
       undefined,
       [
@@ -501,8 +550,28 @@ describe("Host Agent connection", () => {
     });
   });
 
-  test("replays the Host transcript when loading an already-owned Thread", async () => {
+  test("merges live chunks with the Host transcript when loading an already-owned Thread", async () => {
     const host = new FakeHost();
+    const original = host.request.bind(host);
+    vi.spyOn(host, "request").mockImplementation(async (action, fields) => {
+      if (action === "threadTranscript" && fields?.cursor === undefined) {
+        for (const [transcriptPosition, text] of [
+          [1, "Earlier answer"],
+          [2, "Live answer"],
+        ] as const) {
+          host.emit({
+            threadId: THREAD_ID,
+            transcriptPosition,
+            type: "acpUpdate",
+            update: {
+              content: { text, type: "text" },
+              sessionUpdate: "agent_message_chunk",
+            },
+          });
+        }
+      }
+      return await original(action, fields);
+    });
     const factory = hostConnectionFactory(host);
     host.emit({
       threads: [
@@ -526,11 +595,10 @@ describe("Host Agent connection", () => {
       action: "threadTranscript",
       fields: { threadId: THREAD_ID },
     });
-    expect(agentHandlers.update).toHaveBeenCalledWith({
-      kind: "assistant",
-      text: "Earlier answer",
-      type: "message",
-    });
+    expect(vi.mocked(agentHandlers.update).mock.calls).toStrictEqual([
+      [{ kind: "assistant", text: "Earlier answer", type: "message" }],
+      [{ kind: "assistant", text: "Live answer", type: "message" }],
+    ]);
     expect(connection.hasOlder?.()).toBeTruthy();
     await expect(connection.older?.()).resolves.toStrictEqual({
       hasOlder: false,
@@ -546,6 +614,33 @@ describe("Host Agent connection", () => {
         fields: { cursor: 1, threadId: THREAD_ID },
       },
     });
+  });
+
+  test("accepts a reused transcript position after the Host reconnects", () => {
+    const host = new FakeHost();
+    const agentHandlers = handlers();
+    const connection = hostConnectionFactory(host)(agentHandlers, "codex-acp", {
+      threadId: THREAD_ID,
+    });
+    const update = (text: string): void => {
+      host.emit({
+        threadId: THREAD_ID,
+        transcriptPosition: 0,
+        type: "acpUpdate",
+        update: {
+          content: { text, type: "text" },
+          sessionUpdate: "agent_message_chunk",
+        },
+      });
+    };
+    update("Before reconnect");
+    connection.resetTranscript?.();
+    update("After reconnect");
+
+    expect(vi.mocked(agentHandlers.update).mock.calls).toStrictEqual([
+      [{ kind: "assistant", text: "Before reconnect", type: "message" }],
+      [{ kind: "assistant", text: "After reconnect", type: "message" }],
+    ]);
   });
 
   test("loads only Threads present in the Host snapshot", async () => {

@@ -32,10 +32,16 @@ interface PromptImage {
 }
 
 interface QueuedPrompt {
+  client?: ThreadClient;
   id: string;
   images: PromptImage[];
   text: string;
 }
+
+type PositionedUpdate = Extract<HostAcpEvent, { type: "acpUpdate" }> & {
+  threadId: string;
+  transcriptPosition: number;
+};
 
 interface HostOperations {
   branchSummary: boolean;
@@ -105,9 +111,10 @@ export class HostThreads {
   private readonly operations = new Map<string, HostOperations>();
   // shortcut: queued text is lost on Host crash, persist drafts if crash recovery must preserve queues.
   private readonly queues = new Map<string, QueuedPrompt[]>();
+  private readonly failedPrompts = new Map<string, QueuedPrompt>();
   private readonly records = new Map<string, HostThreadRecord>();
   // shortcut: transcript snapshots are in memory until durable transcript storage is introduced.
-  private readonly transcripts = new Map<string, HostAcpEvent[]>();
+  private readonly transcripts = new Map<string, PositionedUpdate[]>();
 
   private constructor(
     store: HostThreadStore,
@@ -215,11 +222,12 @@ export class HostThreads {
     return { ...record };
   }
 
-  async create(
+  private register(
     agentId: string,
     workspace: string,
-    requestedId?: string
-  ): Promise<HostThreadSession> {
+    requestedId?: string,
+    status: "idle" | "running" = "running"
+  ): HostThreadRecord {
     if (
       !isAgentId(agentId) ||
       !path.isAbsolute(workspace) ||
@@ -234,7 +242,7 @@ export class HostThreads {
       id: requestedId ?? randomUUID(),
       name: "New Thread",
       owner: "host",
-      status: "running",
+      status,
       updatedAt: now,
       version: 1,
       workspace,
@@ -246,6 +254,24 @@ export class HostThreads {
     this.store.save(record);
     this.records.set(record.id, record);
     this.changed();
+    return record;
+  }
+
+  async create(
+    agentId: string,
+    workspace: string,
+    requestedId?: string,
+    deferSession = false
+  ): Promise<HostThreadSession> {
+    const record = this.register(
+      agentId,
+      workspace,
+      requestedId,
+      deferSession ? "idle" : "running"
+    );
+    if (deferSession) {
+      return this.sessionRecord(record);
+    }
     const creating = (async () => {
       try {
         const session = await this.acp.create(agentId, workspace);
@@ -273,11 +299,10 @@ export class HostThreads {
   async load(threadId: string): Promise<HostThreadSession> {
     const record = this.require(threadId);
     await this.creating.get(threadId);
-    if (record.sessionId === undefined) {
-      throw new Error("Thread has no Agent session; retry its prompt instead");
+    if (record.sessionId !== undefined) {
+      await this.ensureLoaded(record);
+      void this.refreshTitle(record);
     }
-    await this.ensureLoaded(record);
-    void this.refreshTitle(record);
     return this.sessionRecord(record);
   }
 
@@ -378,6 +403,7 @@ export class HostThreads {
     this.commands.delete(threadId);
     this.operations.delete(threadId);
     this.queues.delete(threadId);
+    this.failedPrompts.delete(threadId);
     this.transcripts.delete(threadId);
     this.changed();
     this.emit({ threadId, type: "threadRemoved" });
@@ -386,14 +412,22 @@ export class HostThreads {
 
   async retry(threadId: string, client?: ThreadClient): Promise<void> {
     const record = this.require(threadId);
-    if (record.status !== "error") {
+    if (record.status !== "error" || this.active.has(threadId)) {
       throw new Error("Thread is not ready to retry");
     }
-    if (record.retryHasImages === true) {
-      throw new Error("Retry the image prompt from a client");
+    const failed = this.failedPrompts.get(threadId);
+    if (record.retryHasImages === true && failed === undefined) {
+      throw new Error(
+        "The Host no longer has the attachments. Resend the prompt with its images."
+      );
     }
     if (record.retryText !== undefined) {
-      await this.prompt(threadId, record.retryText, [], client);
+      await this.prompt(
+        threadId,
+        record.retryText,
+        failed?.images ?? [],
+        client
+      );
       return;
     }
     if (record.sessionId === undefined) {
@@ -411,19 +445,22 @@ export class HostThreads {
     threadId: string,
     text: string,
     images: PromptImage[] = [],
-    client?: ThreadClient
+    client?: ThreadClient,
+    start?: { agentId: string; workspace: string }
   ): Promise<{ position: number; promptId: string }> {
-    const record = this.require(threadId);
     if ((text.length === 0 && images.length === 0) || text.length > 1_000_000) {
       throw new TypeError("Invalid Thread prompt text");
     }
+    const record = start
+      ? this.register(start.agentId, start.workspace, threadId)
+      : this.require(threadId);
     if (record.lastPromptClient !== client) {
       const updated = { ...record, lastPromptClient: client };
       this.store.save(updated);
       Object.assign(record, updated);
       this.changed();
     }
-    const prompt = { id: randomUUID(), images, text };
+    const prompt = { client, id: randomUUID(), images, text };
     const queue = this.queues.get(threadId) ?? [];
     queue.push(prompt);
     this.queues.set(threadId, queue);
@@ -446,9 +483,11 @@ export class HostThreads {
   async transcript(
     threadId: string,
     cursor?: number
-  ): Promise<{ cursor: number | null; events: HostAcpEvent[] }> {
+  ): Promise<{ cursor: number | null; events: PositionedUpdate[] }> {
     const record = this.require(threadId);
-    await this.ensureLoaded(record);
+    if (record.sessionId !== undefined) {
+      await this.ensureLoaded(record);
+    }
     const transcript = this.transcripts.get(threadId) ?? [];
     const end = cursor ?? transcript.length;
     if (!Number.isSafeInteger(end) || end < 0 || end > transcript.length) {
@@ -490,15 +529,43 @@ export class HostThreads {
       ? queue.splice(1)
       : queue.splice(0);
     if (queued.length > 0) {
-      this.emit({
-        drafts: queued.map(({ text }) => text),
-        threadId,
-        type: "threadQueueCleared",
-      });
+      this.returnDrafts(threadId, queued);
       this.queueChanged(threadId);
     }
-    if (this.active.has(threadId)) {
-      this.cancelled.add(threadId);
+    await this.cancelActive(record);
+  }
+
+  async steer(
+    threadId: string,
+    action: "clear" | "remove" | "send",
+    promptId?: string
+  ): Promise<void> {
+    const record = this.require(threadId);
+    const queue = this.queues.get(threadId);
+    if (!queue || !this.active.has(threadId)) {
+      return;
+    }
+    if (action === "clear") {
+      queue.splice(1);
+    } else {
+      const index = queue.findIndex(({ id }) => id === promptId);
+      if (index < 1) {
+        return;
+      }
+      const [prompt] = queue.splice(index, 1);
+      if (action === "send") {
+        queue.splice(1, 0, prompt);
+        this.queueChanged(threadId);
+        await this.cancelActive(record);
+        return;
+      }
+    }
+    this.queueChanged(threadId);
+  }
+
+  private async cancelActive(record: HostThreadRecord): Promise<void> {
+    if (this.active.has(record.id)) {
+      this.cancelled.add(record.id);
       if (record.sessionId !== undefined) {
         await this.acp.cancel(record.agentId, record.sessionId);
       }
@@ -591,12 +658,19 @@ export class HostThreads {
       }
       this.applyAgentTitle(record, event.update);
       const transcript = this.transcripts.get(record.id) ?? [];
-      transcript.push(outgoing);
+      const positioned = {
+        ...event,
+        threadId: record.id,
+        transcriptPosition: transcript.length,
+      };
+      transcript.push(positioned);
       this.transcripts.set(record.id, transcript);
+      if (!this.loading.has(record.id)) {
+        this.emit(positioned);
+      }
+      return;
     }
-    if (!record || !this.loading.has(record.id) || event.type !== "acpUpdate") {
-      this.emit(outgoing);
-    }
+    this.emit(outgoing);
   }
 
   private applyAgentTitle(
@@ -722,6 +796,10 @@ export class HostThreads {
       while (prompt !== undefined) {
         let prompting = false;
         try {
+          await this.creating.get(record.id);
+          record.retryText = prompt.text;
+          record.retryHasImages = prompt.images.length > 0;
+          await this.update(record, "running");
           let { sessionId } = record;
           if (sessionId === undefined) {
             const session = await this.acp.create(
@@ -732,10 +810,10 @@ export class HostThreads {
             record.sessionId = sessionId;
             this.rememberSession(record.id, session);
             this.loaded.add(record.id);
+            await this.update(record, "running");
           } else {
             await this.ensureLoaded(record);
           }
-          await this.update(record, "running");
           let stopReason: "cancelled" | "completed";
           completed = false;
           if (this.cancelled.delete(record.id)) {
@@ -749,8 +827,10 @@ export class HostThreads {
               prompt.text,
               prompt.images
             );
-            const cancellationRequested = this.cancelled.delete(record.id);
-            completed = stopReason === "completed" && !cancellationRequested;
+            if (this.cancelled.delete(record.id)) {
+              stopReason = "cancelled";
+            }
+            completed = stopReason === "completed";
           }
           this.emit({
             promptId: prompt.id,
@@ -758,6 +838,7 @@ export class HostThreads {
             threadId: record.id,
             type: "threadPromptComplete",
           });
+          this.failedPrompts.delete(record.id);
           delete record.retryText;
           delete record.retryHasImages;
           queue.shift();
@@ -765,18 +846,11 @@ export class HostThreads {
         } catch (error) {
           queue.shift();
           const queued = queue.splice(0);
-          if (queued.length > 0) {
-            this.emit({
-              drafts: queued.map(({ text }) => text),
-              threadId: record.id,
-              type: "threadQueueCleared",
-            });
-          }
+          this.returnDrafts(record.id, queued);
           this.queueChanged(record.id);
           const message =
             error instanceof Error ? error.message : String(error);
-          record.retryText = prompt.text;
-          record.retryHasImages = prompt.images.length > 0;
+          this.failedPrompts.set(record.id, prompt);
           await this.update(
             record,
             "error",
@@ -805,6 +879,7 @@ export class HostThreads {
       }
       void this.refreshTitle(record);
     } finally {
+      this.cancelled.delete(record.id);
       this.active.delete(record.id);
       if (queue.length > 0) {
         void this.runQueue(record);
@@ -868,13 +943,29 @@ export class HostThreads {
 
   private queueSnapshot(threadId: string): unknown {
     return {
-      prompts: (this.queues.get(threadId) ?? []).map((prompt, index) => ({
-        ...prompt,
-        position: index + 1,
-      })),
+      prompts: (this.queues.get(threadId) ?? []).map(
+        ({ id, text, images }, index) => ({
+          id,
+          position: index + 1,
+          text: text || (images.length > 0 ? "Pasted image" : ""),
+        })
+      ),
       threadId,
       type: "threadQueue",
     };
+  }
+
+  private returnDrafts(threadId: string, prompts: QueuedPrompt[]): void {
+    for (const client of new Set(prompts.map((prompt) => prompt.client))) {
+      this.emit({
+        ...(client === undefined ? {} : { client }),
+        drafts: prompts
+          .filter((prompt) => prompt.client === client)
+          .map(({ text }) => text),
+        threadId,
+        type: "threadQueueCleared",
+      });
+    }
   }
 
   private queueChanged(threadId: string): void {

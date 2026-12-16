@@ -112,6 +112,7 @@ export class HostClient {
   >();
   private connectionStatus: HostConnectionStatus = { state: "connecting" };
   private readonly listeners = new Set<(event: HostEvent) => void>();
+  private features: unknown[] = [];
   private latestThreads?: HostEvent;
   private readonly options: HostClientOptions;
   private pendingInput = "";
@@ -168,6 +169,12 @@ export class HostClient {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  supports(feature: string): boolean | undefined {
+    return this.connectionStatus.state === "connected"
+      ? this.features.includes(feature)
+      : undefined;
   }
 
   async request(
@@ -316,6 +323,10 @@ export class HostClient {
         this.socket?.destroy(new Error("Incompatible Mischief Host protocol"));
         return;
       }
+      this.features =
+        "features" in message && Array.isArray(message.features)
+          ? message.features
+          : [];
       const handshake = this.requests.get("__hello");
       if (handshake) {
         this.requests.delete("__hello");

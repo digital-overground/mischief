@@ -250,7 +250,23 @@ describe("Host Threads", () => {
     ).toBeFalsy();
     gate.resolve(true);
     const pages = await Promise.all([first, second]);
-    expect(pages.map((page) => page.events.length)).toStrictEqual([1, 1]);
+    expect(
+      pages.map((page) => page.events.map((event) => event.transcriptPosition))
+    ).toStrictEqual([[0], [0]]);
+    threads.event({
+      agentId: "magpi-acp",
+      sessionId: "session-1",
+      type: "acpUpdate",
+      update: {
+        content: { text: "Live", type: "text" },
+        sessionUpdate: "agent_message_chunk",
+      },
+    });
+    const latest = await threads.transcript(id);
+    expect(
+      latest.events.map((event) => event.transcriptPosition)
+    ).toStrictEqual([0, 1]);
+    expect(broadcast.at(-1)).toStrictEqual(latest.events[1]);
   });
 
   test("recovers an Agent title from history without overriding a manual name", async () => {
@@ -596,6 +612,60 @@ describe("Host Threads", () => {
     expect(restored.snapshot()[0]?.name).toBe("My title");
   });
 
+  test("retries an image prompt from another client after session creation fails", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-host-threads-"));
+    roots.push(root);
+    const create = vi.fn<() => Promise<ReturnType<typeof acpSession>>>(
+      async () => await Promise.resolve(acpSession("session-1"))
+    );
+    create.mockRejectedValueOnce(new Error("Agent unavailable"));
+    const prompt = vi.fn<Parameters<typeof HostThreads.open>[1]["prompt"]>(
+      async () => await Promise.resolve("completed")
+    );
+    const acp = {
+      cancel: async () => {
+        await Promise.resolve();
+      },
+      create,
+      load: create,
+      prompt,
+      setConfig: async () => {
+        await Promise.resolve();
+      },
+    };
+    const threads = await HostThreads.open(root, acp, () => {});
+    const threadId = "de63f1e6-8248-4c32-9023-da4662edd102";
+    const images = [{ data: "aW1hZ2U=", mimeType: "image/png" }];
+    await threads.prompt(threadId, "Try again", images, "vscode", {
+      agentId: "magpi-acp",
+      workspace: "/workspace",
+    });
+    await vi.waitFor(() => {
+      expect(threads.snapshot()).toMatchObject([
+        { id: threadId, retryHasImages: true, status: "error" },
+      ]);
+    });
+    const restarted = await HostThreads.open(root, acp, () => {});
+    await expect(restarted.retry(threadId, "macos")).rejects.toThrow(
+      "The Host no longer has the attachments"
+    );
+    expect(prompt).not.toHaveBeenCalled();
+
+    await threads.retry(threadId, "macos");
+
+    await vi.waitFor(() => {
+      expect(threads.snapshot()).toMatchObject([
+        { id: threadId, lastPromptClient: "macos", status: "idle" },
+      ]);
+    });
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(
+      "magpi-acp",
+      "session-1",
+      "Try again",
+      images
+    );
+  });
+
   test("renames, retries, and removes an idle Thread", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "mischief-host-threads-"));
     roots.push(root);
@@ -847,15 +917,13 @@ describe("Host Threads", () => {
       notify
     );
     const created = await threads.create("magpi-acp", "/workspace");
-    await expect(threads.prompt(created.id, "First")).resolves.toMatchObject({
-      position: 1,
-    });
-    await expect(threads.prompt(created.id, "Second")).resolves.toMatchObject({
-      position: 2,
-    });
-    await expect(threads.prompt(created.id, "Third")).resolves.toMatchObject({
-      position: 3,
-    });
+    await expect(
+      threads.prompt(created.id, "First", [], "vscode")
+    ).resolves.toMatchObject({ position: 1 });
+    await expect(
+      threads.prompt(created.id, "Second", [], "macos")
+    ).resolves.toMatchObject({ position: 2 });
+    await threads.prompt(created.id, "Third", [], "vscode");
     await vi.waitFor(() => {
       expect(prompts).toStrictEqual(["First"]);
     });
@@ -868,7 +936,9 @@ describe("Host Threads", () => {
       expect(threads.snapshot()[0]).toMatchObject({ status: "idle" });
     });
     expect(notify).not.toHaveBeenCalled();
+    expect(prompts).toStrictEqual(["First", "Second"]);
     expect(events).toContainEqual({
+      client: "vscode",
       drafts: ["Third"],
       threadId: created.id,
       type: "threadQueueCleared",

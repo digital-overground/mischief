@@ -510,7 +510,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       assert.ok(permission);
       expect(output).toMatch(
         new RegExp(
-          `"type":"acpUpdate"[^\\n]*"threadId":"${created.value.id}"`,
+          `"type":"acpUpdate"[^\\n]*"threadId":"${created.value.id}","transcriptPosition":0`,
           "u"
         )
       );
@@ -556,7 +556,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       await vi.waitFor(() => {
         expect(replacementOutput).toContain(permission.interactionId);
         expect(replacementOutput).toMatch(
-          /"requestId":"transcript"[^\n]*"text":"working"/u
+          /"requestId":"transcript"[^\n]*"text":"working"[^\n]*"transcriptPosition":0/u
         );
       });
       replacement.write(

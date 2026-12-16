@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { ThreadData } from "../../../../shared/threads/record";
 import type { AgentId } from "../../agents/update";
+import { hostConnectionFactory } from "../../host/host-agent-connection";
 import type { HostEvent } from "../../host/host-client";
 import { isNonEmpty } from "../../present";
 import { ProfileDatabase } from "../../profile-database/profile-database";
@@ -1227,7 +1228,7 @@ describe("threads module", () => {
     await threads.prompt("Send me now");
     const steering = threads.snapshot().selected?.steering ?? [];
 
-    threads.removeSteering(steering[0]?.id ?? "");
+    await threads.removeSteering(steering[0]?.id ?? "");
     await threads.sendSteering(steering[1]?.id ?? "");
     await agent.secondPromptStarted;
 
@@ -1606,6 +1607,9 @@ describe("threads module", () => {
             failPrompt = false;
             throw new Error("Agent exited");
           }
+          if (!connection.prompt) {
+            throw new Error("Fake Agent does not support prompting");
+          }
           return await connection.prompt(sessionId, text, images);
         },
       };
@@ -1908,6 +1912,43 @@ describe("threads module", () => {
       ],
       status: "idle",
     });
+  });
+
+  test("submits both prompts without waiting for a turn and retries by Thread ID alone", async () => {
+    const request = vi.fn<
+      Parameters<typeof hostConnectionFactory>[0]["request"]
+    >(async () => await Promise.resolve({}));
+    const threads = createThreads(
+      hostConnectionFactory({ onEvent: () => () => {}, request })
+    );
+    await threads.openWorkspace("/workspace");
+    const images = [{ data: "aW1hZ2U=", mimeType: "image/png" }];
+    const first = threads.prompt("First", images);
+    const followup = threads.prompt("Follow-up");
+    const threadId = threads.snapshot().selected?.id;
+    await Promise.all([first, followup]);
+    await threads.retry();
+    await threads.cancel();
+
+    expect(request.mock.calls).toStrictEqual([
+      [
+        "threadPrompt",
+        {
+          agentId: "magpi-acp",
+          client: "vscode",
+          cwd: "/workspace",
+          images,
+          text: "First",
+          threadId,
+        },
+      ],
+      [
+        "threadPrompt",
+        { client: "vscode", images: [], text: "Follow-up", threadId },
+      ],
+      ["threadRetry", { client: "vscode", threadId }],
+      ["threadCancel", { threadId }],
+    ]);
   });
 
   test("retries failed image prompts without writing profile files", async () => {

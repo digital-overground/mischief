@@ -528,6 +528,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
                   library?.workspaces?.contains(where: { $0.path == workspace }) == true,
                   let agentId = body["agentId"] as? String,
                   ["magpi-acp", "claude-agent-acp", "codex-acp"].contains(agentId) else { return }
+            if action == "threadCreate" && body["deferSession"] as? Bool == true && pid != nil && !hostFeatures.contains("hostTurnQueue") {
+                unsupportedHostAction(body)
+                return
+            }
             if action == "threadAdopt" {
                 guard let threadId = body["threadId"] as? String, UUID(uuidString: threadId) != nil,
                       let sessionId = body["sessionId"] as? String, !sessionId.isEmpty else { return }
@@ -541,7 +545,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         case "threadTranscript", "threadLoad", "threadPrompt", "threadCancel", "threadRetry", "threadRename", "threadRemove", "threadSetConfig", "acpRespondPermission", "acpRespondElicitation":
             guard let threadId = body["threadId"] as? String,
                   UUID(uuidString: threadId) != nil else { return }
+            if action == "threadTranscript" && pid != nil && !hostFeatures.contains("positionedTranscript") {
+                unsupportedHostAction(body)
+                return
+            }
             if action == "threadPrompt" || action == "threadRetry" {
+                guard pid == nil || hostFeatures.contains("hostTurnQueue") else { unsupportedHostAction(body); return }
                 var request = body
                 request["client"] = "macos"
                 send(request)
