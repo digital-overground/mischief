@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { describe, expect, test, vi } from "vitest";
 
-import { ProfileDatabase } from "./profile-database";
+import { ProfileDatabase } from "../../../shared/profile/profile-database";
 
 describe(ProfileDatabase, () => {
   test("Instances observe activation and any Instance may deactivate", async () => {

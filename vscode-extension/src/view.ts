@@ -6,6 +6,10 @@ import MarkdownIt from "markdown-it";
 import * as vscode from "vscode";
 
 import type { AppSettings } from "../../shared/app-settings";
+import type { ProfileDatabase } from "../../shared/profile/profile-database";
+import { copyIgnoredWorkspaceFiles } from "../../shared/projects/git";
+import { issueKickoffPrompt } from "../../shared/projects/workspace-kickoff";
+import type { WorkspaceIssue } from "../../shared/projects/workspace-kickoff";
 import { resolveAppearance } from "../../shared/theme/appearance";
 import { historyTime } from "../../shared/webview/thread/history-time";
 import { installTranscriptHighlighting } from "../../shared/webview/transcript/highlight";
@@ -15,18 +19,8 @@ import { AGENTS, AGENT_IDS, isAgentId } from "./agents/update";
 import type { AgentId } from "./agents/update";
 import type { HostConnectionStatus } from "./host/host-client";
 import { isDefined, isNonEmpty, isNonZero, isRecord } from "./present";
-import type { ProfileDatabase } from "./profile-database/profile-database";
-import { copyIgnoredWorkspaceFiles } from "./projects/git";
-import {
-  issueWorkspaceName,
-  normalizeGitHubRepository,
-  normalizeWorkspaceName,
-} from "./projects/projects";
-import type {
-  GitSourceBranch,
-  Projects,
-  ProjectsSnapshot,
-} from "./projects/projects";
+import { normalizeWorkspaceName } from "./projects/projects";
+import type { Projects, ProjectsSnapshot } from "./projects/projects";
 import {
   matchesSetupHashes,
   previewProjectSetup,
@@ -67,22 +61,13 @@ interface PendingWorkspaceStart {
 
 const DEFAULT_MONO_FONT_FAMILY =
   '"Lilex", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
-type IssueProvider = "GitHub" | "Linear";
-
-interface StartIssue {
-  identifier: string;
-  provider: IssueProvider;
-  title: string;
-  url: string;
-}
-
-const issueDisplayId = (issue: StartIssue): string =>
-  issue.provider === "GitHub" ? `#${issue.identifier}` : issue.identifier;
-
-const issuePrompt = (issue: StartIssue): string =>
-  issue.provider === "GitHub"
-    ? `start planning work on GitHub issue #${issue.identifier}. Read it with gh issue view ${issue.url} --comments.  return to the user once you've read the issue and give them a summary of the item`
-    : `start planning work on Linear issue ${issue.identifier}. Read it with linear issue view ${issue.identifier} --json. Return to the user once you've read the issue and give them a summary of the item`;
+const isWorkspaceIssue = (value: unknown): value is WorkspaceIssue =>
+  isRecord(value) &&
+  (value.provider === "github" || value.provider === "linear") &&
+  typeof value.identifier === "string" &&
+  typeof value.title === "string" &&
+  typeof value.url === "string" &&
+  /^https?:\/\//iu.test(value.url);
 
 const workspaceColorsEnabled = (): boolean =>
   vscode.workspace
@@ -215,18 +200,6 @@ const promptImages = (value: unknown): PromptImage[] => {
     return { data: image.data, mimeType: image.mimeType };
   });
 };
-
-interface IssueProviderQuickPickItem extends vscode.QuickPickItem {
-  provider: "github" | "linear";
-}
-
-interface IssueQuickPickItem extends vscode.QuickPickItem {
-  issue: StartIssue;
-}
-
-interface SourceBranchQuickPickItem extends vscode.QuickPickItem {
-  branch?: GitSourceBranch;
-}
 
 interface ThreadHistoryQuickPickItem extends vscode.QuickPickItem {
   entry: ThreadHistoryEntry;
@@ -417,232 +390,10 @@ export class MischiefView implements vscode.WebviewViewProvider {
     this.render();
   }
 
-  async newWorkspace(projectRoot: string): Promise<void> {
-    const name = await vscode.window.showInputBox({
-      prompt: "Create a linked worktree and branch",
-      title: `New Workspace for ${path.basename(projectRoot)}`,
-      validateInput: (value) => {
-        const normalized = normalizeWorkspaceName(value);
-        if (!normalized) {
-          return "Enter a Workspace name";
-        }
-        return /[/\\]/u.test(normalized)
-          ? "Workspace names cannot contain slashes"
-          : undefined;
-      },
-    });
-    if (name === undefined) {
-      return;
-    }
-    await this.createWorkspace(projectRoot, name);
-  }
-
   async refresh(): Promise<void> {
     await this.setProjects(this.projects.refresh());
     await this.syncThreads();
     this.render();
-  }
-
-  private async openIssues(projectRoot: string): Promise<void> {
-    const projectName = path.basename(projectRoot);
-    const selectedProvider = await vscode.window.showQuickPick(
-      [
-        {
-          description: "Issues from the configured GitHub repository",
-          label: "GitHub",
-          provider: "github",
-        },
-        {
-          description: "Issues from the configured Linear team",
-          label: "Linear",
-          provider: "linear",
-        },
-      ] satisfies IssueProviderQuickPickItem[],
-      {
-        placeHolder: "Choose an issue tracker",
-        title: `Start work on an issue · ${projectName}`,
-      }
-    );
-    if (!selectedProvider) {
-      return;
-    }
-    const providerName =
-      selectedProvider.provider === "github" ? "GitHub" : "Linear";
-    let issues: StartIssue[] | undefined;
-    if (selectedProvider.provider === "github") {
-      const githubIssues = await this.projects.listOpenIssues(
-        projectRoot,
-        async (defaultRepository) => {
-          const repository = await vscode.window.showInputBox({
-            prompt: "Enter the GitHub issue repository as owner/repo",
-            title: `Issue Repository for ${projectName}`,
-            validateInput: (value) =>
-              isNonEmpty(normalizeGitHubRepository(value))
-                ? undefined
-                : "Enter a GitHub repository as owner/repo",
-            value: defaultRepository,
-          });
-          return repository === undefined
-            ? undefined
-            : normalizeGitHubRepository(repository);
-        }
-      );
-      issues = githubIssues?.map((issue) => ({
-        identifier: String(issue.number),
-        provider: "GitHub" as const,
-        title: issue.title,
-        url: issue.url,
-      }));
-    } else {
-      const linearIssues =
-        await this.projects.listOpenLinearIssues(projectRoot);
-      issues = linearIssues.map((issue) => ({
-        ...issue,
-        provider: "Linear" as const,
-      }));
-    }
-    if (!issues) {
-      return;
-    }
-    if (!issues.length) {
-      await vscode.window.showInformationMessage(
-        `No open ${providerName} issues for ${projectName}.`
-      );
-      return;
-    }
-    const picker = vscode.window.createQuickPick<IssueQuickPickItem>();
-    picker.title = `Open ${providerName} Issues · ${projectName}`;
-    picker.items = issues.map((issue) => ({
-      buttons: [
-        {
-          iconPath: new vscode.ThemeIcon("link-external"),
-          tooltip: `Open ${issueDisplayId(issue)} on ${issue.provider}`,
-        },
-      ],
-      issue,
-      label: `${issueDisplayId(issue)} ${issue.title}`,
-    }));
-    const disposables = [
-      picker.onDidAccept(() => {
-        const [selected] = picker.selectedItems;
-        if (isDefined(selected)) {
-          picker.hide();
-          void MischiefView.run(
-            this.newIssueWorkspace(projectRoot, selected.issue)
-          );
-        }
-      }),
-      picker.onDidTriggerItemButton(async ({ item }) => {
-        try {
-          const opened = await vscode.env.openExternal(
-            vscode.Uri.parse(item.issue.url)
-          );
-          if (!opened) {
-            throw new Error("VS Code declined the URL");
-          }
-        } catch (error) {
-          void vscode.window.showErrorMessage(
-            `Mischief: Could not open ${issueDisplayId(item.issue)}: ${error instanceof Error ? error.message : String(error)}`
-          );
-        }
-      }),
-      picker.onDidHide(() => {
-        for (const disposable of disposables) {
-          disposable.dispose();
-        }
-        picker.dispose();
-      }),
-    ];
-    picker.show();
-  }
-
-  private async newIssueWorkspace(
-    projectRoot: string,
-    issue: StartIssue
-  ): Promise<void> {
-    const branches = await this.projects.sourceBranches(projectRoot);
-    if (!branches.length) {
-      await vscode.window.showInformationMessage(
-        `No source branches for ${path.basename(projectRoot)}.`
-      );
-      return;
-    }
-    const local = branches.filter((branch) => !branch.remoteOnly);
-    const remote = branches.filter((branch) => branch.remoteOnly);
-    const items: SourceBranchQuickPickItem[] = [
-      { kind: vscode.QuickPickItemKind.Separator, label: "Local" },
-      ...local.map((branch) => ({
-        branch,
-        description:
-          branch.ahead === undefined
-            ? "local only"
-            : `↑${branch.ahead} ↓${branch.behind ?? 0}`,
-        label: branch.name,
-      })),
-      ...(remote.length
-        ? [
-            {
-              kind: vscode.QuickPickItemKind.Separator,
-              label: "Remote only",
-            },
-            ...remote.map((branch) => ({ branch, label: branch.name })),
-          ]
-        : []),
-    ];
-    const picker = vscode.window.createQuickPick<SourceBranchQuickPickItem>();
-    picker.items = items;
-    picker.title = `Source Branch for ${issueDisplayId(issue)}`;
-    const current = items.find((item) => item.branch?.current === true);
-    if (current) {
-      picker.activeItems = [current];
-    }
-    const disposables = [
-      picker.onDidAccept(() => {
-        const [selected] = picker.selectedItems;
-        if (selected?.branch) {
-          picker.hide();
-          void MischiefView.run(
-            this.nameIssueWorkspace(projectRoot, issue, selected.branch)
-          );
-        }
-      }),
-      picker.onDidHide(() => {
-        for (const disposable of disposables) {
-          disposable.dispose();
-        }
-        picker.dispose();
-      }),
-    ];
-    picker.show();
-  }
-
-  private async nameIssueWorkspace(
-    projectRoot: string,
-    issue: StartIssue,
-    branch: GitSourceBranch
-  ): Promise<void> {
-    const name = await vscode.window.showInputBox({
-      prompt: `Create a linked worktree and branch from ${branch.name}`,
-      title: `New Workspace for ${issueDisplayId(issue)}`,
-      validateInput: (value) => {
-        const normalized = normalizeWorkspaceName(value);
-        if (!normalized) {
-          return "Enter a Workspace name";
-        }
-        return /[/\\]/u.test(normalized)
-          ? "Workspace names cannot contain slashes"
-          : undefined;
-      },
-      value: issueWorkspaceName(issue),
-    });
-    if (name !== undefined) {
-      await this.createWorkspace(
-        projectRoot,
-        name,
-        branch.name,
-        issuePrompt(issue)
-      );
-    }
   }
 
   private async showProjectSetup(
@@ -694,7 +445,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
     });
   }
 
-  private async createWorkspace(
+  async createWorkspace(
     projectRoot: string,
     name: string,
     sourceRef?: string,
@@ -1049,6 +800,10 @@ export class MischiefView implements vscode.WebviewViewProvider {
         await this.handleProjectSetupMessage(data);
         return;
       }
+      if (data.type === "workspaceWorkflowLookup") {
+        await this.handleWorkspaceWorkflowLookup(data);
+        return;
+      }
       if (await this.handleWorkspaceMessage(data)) {
         return;
       }
@@ -1211,18 +966,58 @@ export class MischiefView implements vscode.WebviewViewProvider {
     return true;
   }
 
+  private async handleWorkspaceWorkflowLookup(
+    data: Record<string, unknown>
+  ): Promise<void> {
+    const { action, fields, requestId } = data;
+    if (typeof requestId !== "number" || !Number.isSafeInteger(requestId)) {
+      return;
+    }
+    const webview = this.view?.webview;
+    const send = webview?.postMessage.bind(webview);
+    const reply = (result: { value: unknown } | { error: string }): void => {
+      void send?.({
+        ...result,
+        requestId,
+        type: "workspaceWorkflowResult",
+      } satisfies HostToWebviewMessage);
+    };
+    try {
+      if (
+        (action !== "projectIssueRepository" &&
+          action !== "projectIssues" &&
+          action !== "projectBranches") ||
+        !isRecord(fields) ||
+        typeof fields.project !== "string"
+      ) {
+        throw new Error("Invalid Workspace lookup");
+      }
+      if (!this.settingsHost) {
+        throw new Error("Mischief Host is unavailable");
+      }
+      reply({ value: await this.settingsHost.request(action, fields) });
+    } catch (error) {
+      reply({ error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   private async handleWorkspaceNavigationMessage(
     data: Record<string, unknown>
   ): Promise<boolean> {
     if (typeof data.path !== "string") {
       return false;
     }
-    if (data.type === "openIssues") {
-      await this.openIssues(data.path);
+    if (data.type === "openIssues" || data.type === "newWorkspace") {
+      const webview = this.view?.webview;
+      const send = webview?.postMessage.bind(webview);
+      void send?.({
+        action: { project: data.path, type: data.type },
+        type: "showWorkspaceWorkflow",
+      } satisfies HostToWebviewMessage);
       return true;
     }
-    if (data.type === "newWorkspace") {
-      await this.newWorkspace(data.path);
+    if (data.type === "reviewWorkspace") {
+      await this.reviewWorkspace(data.path, data);
       return true;
     }
     if (data.type === "projectSetup") {
@@ -1243,6 +1038,30 @@ export class MischiefView implements vscode.WebviewViewProvider {
       return true;
     }
     return false;
+  }
+
+  private async reviewWorkspace(
+    project: string,
+    data: Record<string, unknown>
+  ): Promise<void> {
+    if (
+      typeof data.name !== "string" ||
+      data.name.length > 128 ||
+      (data.sourceRef !== undefined && typeof data.sourceRef !== "string") ||
+      (data.issue !== undefined && !isWorkspaceIssue(data.issue))
+    ) {
+      throw new Error("Invalid Workspace review");
+    }
+    const name = normalizeWorkspaceName(data.name);
+    if (!isNonEmpty(name) || /[/\\]/u.test(name)) {
+      throw new Error("Enter a Workspace name without slashes");
+    }
+    await this.createWorkspace(
+      project,
+      name,
+      data.sourceRef,
+      data.issue && issueKickoffPrompt(data.issue)
+    );
   }
 
   private async handleAgentMessage(

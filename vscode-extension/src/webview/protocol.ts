@@ -1,4 +1,6 @@
+import type { WorkspaceReview } from "../../../shared/projects/workspace-kickoff";
 import type { Appearance } from "../../../shared/theme/appearance";
+import type { ProjectAction } from "../../../shared/webview/project-workflows";
 import type { AgentStatus } from "../agents/service";
 import type { AgentId } from "../agents/update";
 import type { ProjectsSnapshot } from "../projects/projects";
@@ -80,6 +82,11 @@ export type HostToWebviewMessage =
       agents: AgentStatus[];
     }
   | { type: "agents"; agents: AgentStatus[] }
+  | { type: "showWorkspaceWorkflow"; action: ProjectAction }
+  | ({ type: "workspaceWorkflowResult"; requestId: number } & (
+      | { value: unknown }
+      | { error: string }
+    ))
   | { type: "appearance"; value: Appearance }
   | {
       type: "showProjectSetup";
@@ -147,6 +154,13 @@ export type WebviewToHostMessage =
       command: string;
     }
   | { type: "dismissProjectSetup"; project: string }
+  | {
+      type: "workspaceWorkflowLookup";
+      action: string;
+      fields: Record<string, unknown>;
+      requestId: number;
+    }
+  | ({ type: "reviewWorkspace"; path: string } & WorkspaceReview)
   | { type: "installAgent" | "checkAgent"; id: string }
   | { type: "removeSteering" | "sendSteering"; id: string }
   | { type: "setConfig"; id: string; value: string | boolean }

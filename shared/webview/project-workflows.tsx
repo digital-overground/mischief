@@ -1,11 +1,18 @@
 /* oxlint-disable promise/prefer-await-to-then, promise/prefer-await-to-callbacks -- event handlers dispatch Host requests and update modal state when each completes */
 import { useEffect, useRef, useState } from "react";
 
-import { ProjectSetupDialog } from "../../shared/webview/project-setup-dialog";
+import {
+  issueKickoffPrompt,
+  issueWorkspaceName,
+  normalizeWorkspaceName,
+} from "../projects/workspace-kickoff";
 import type {
-  ProjectSetup,
-  ProjectSetupChoice,
-} from "../../shared/webview/project-setup-dialog";
+  IssueProvider,
+  WorkspaceIssue,
+  WorkspaceReview,
+} from "../projects/workspace-kickoff";
+import { ProjectSetupDialog } from "./project-setup-dialog";
+import type { ProjectSetup, ProjectSetupChoice } from "./project-setup-dialog";
 
 interface ProjectAction {
   type: "newWorkspace" | "openIssues" | "projectSetup";
@@ -19,13 +26,6 @@ type Step =
   | "branches"
   | "busy"
   | "error";
-type Provider = "github" | "linear";
-interface Issue {
-  identifier: string;
-  provider: Provider;
-  title: string;
-  url: string;
-}
 interface Branch {
   name: string;
   current: boolean;
@@ -41,18 +41,6 @@ type HostRequest = <T>(
   values: Record<string, unknown>
 ) => Promise<T>;
 
-const issueName = (issue: Issue): string => {
-  const title = issue.title
-    .toLowerCase()
-    .replaceAll(/[^\p{L}\p{N}]+/gu, "-")
-    .replaceAll(/^-|-$/gu, "");
-  const value = `issue-${issue.identifier.toLowerCase()}${title ? `_${title}` : ""}`;
-  return value.slice(0, 50).replace(/-$/u, "");
-};
-const issuePrompt = (issue: Issue): string =>
-  issue.provider === "github"
-    ? `start planning work on GitHub issue #${issue.identifier}. Read it with gh issue view ${issue.url} --comments.  return to the user once you've read the issue and give them a summary of the item`
-    : `start planning work on Linear issue ${issue.identifier}. Read it with linear issue view ${issue.identifier} --json. Return to the user once you've read the issue and give them a summary of the item`;
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -61,11 +49,13 @@ export const ProjectWorkflows = ({
   request,
   onClose,
   onCreated,
+  onReview,
 }: {
   action: ProjectAction;
   request: HostRequest;
   onClose: () => void;
-  onCreated: (workspace: string, prompt?: string) => void;
+  onCreated?: (workspace: string, prompt?: string) => void;
+  onReview?: (review: WorkspaceReview) => void;
 }): React.JSX.Element => {
   const picker = useRef<HTMLDialogElement>(null);
   const saving = useRef(false);
@@ -81,9 +71,9 @@ export const ProjectWorkflows = ({
   const [problem, setProblem] = useState("");
   const [name, setName] = useState("");
   const [repository, setRepository] = useState("");
-  const [provider, setProvider] = useState<Provider>("github");
-  const [issues, setIssues] = useState<Issue[]>([]);
-  const [issue, setIssue] = useState<Issue | null>(null);
+  const [provider, setProvider] = useState<IssueProvider>("github");
+  const [issues, setIssues] = useState<WorkspaceIssue[]>([]);
+  const [issue, setIssue] = useState<WorkspaceIssue | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [sourceRef, setSourceRef] = useState<string | undefined>();
   const [setup, setSetup] = useState<Preview | null>(null);
@@ -115,7 +105,7 @@ export const ProjectWorkflows = ({
     };
   }, [action, request]);
 
-  const loadIssues = (next: Provider, repo?: string): void => {
+  const loadIssues = (next: IssueProvider, repo?: string): void => {
     setProvider(next);
     setStep("busy");
     setProblem("");
@@ -146,7 +136,7 @@ export const ProjectWorkflows = ({
         setStep("provider");
       });
   };
-  const chooseProvider = (next: Provider): void => {
+  const chooseProvider = (next: IssueProvider): void => {
     if (next === "linear") {
       loadIssues(next);
       return;
@@ -169,9 +159,9 @@ export const ProjectWorkflows = ({
         setStep("provider");
       });
   };
-  const chooseIssue = (selected: Issue): void => {
+  const chooseIssue = (selected: WorkspaceIssue): void => {
     setIssue(selected);
-    setName(issueName(selected));
+    setName(issueWorkspaceName(selected));
     setStep("busy");
     void request<Branch[]>("projectBranches", { project: action.project })
       .then((value) => {
@@ -184,9 +174,14 @@ export const ProjectWorkflows = ({
       });
   };
   const preview = (): void => {
-    const branch = name.trim().toLowerCase().replaceAll(/\s+/gu, "-");
+    const branch = normalizeWorkspaceName(name);
     if (branch.length === 0 || /[/\\]/u.test(branch)) {
       setProblem("Enter a Workspace name without slashes");
+      return;
+    }
+    if (onReview) {
+      picker.current?.close();
+      onReview({ name: branch, sourceRef, ...(issue ? { issue } : {}) });
       return;
     }
     setStep("busy");
@@ -196,6 +191,7 @@ export const ProjectWorkflows = ({
       { project: action.project }
     )
       .then((value) => {
+        picker.current?.close();
         setSetup({
           ...value,
           creating: true,
@@ -246,7 +242,10 @@ export const ProjectWorkflows = ({
           setStep("error");
           picker.current?.showModal();
         } else {
-          onCreated(result.path, issue ? issuePrompt(issue) : undefined);
+          onCreated?.(
+            result.path,
+            issue ? issueKickoffPrompt(issue) : undefined
+          );
           onClose();
         }
       })
@@ -262,7 +261,10 @@ export const ProjectWorkflows = ({
         aria-label="Project action"
         className="agent-dialog project-flow"
         ref={picker}
-        onClose={onClose}
+        onCancel={(event) => {
+          event.preventDefault();
+          onClose();
+        }}
       >
         <h2>
           {
@@ -328,18 +330,29 @@ export const ProjectWorkflows = ({
               </p>
             ) : (
               issues.map((entry) => (
-                <button
-                  key={entry.identifier}
-                  type="button"
-                  onClick={() => {
-                    chooseIssue(entry);
-                  }}
-                >
-                  {provider === "github"
-                    ? `#${entry.identifier}`
-                    : entry.identifier}{" "}
-                  {entry.title}
-                </button>
+                <div className="project-flow-issue" key={entry.identifier}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      chooseIssue(entry);
+                    }}
+                  >
+                    {provider === "github"
+                      ? `#${entry.identifier}`
+                      : entry.identifier}{" "}
+                    {entry.title}
+                  </button>
+                  {/^https?:\/\//iu.test(entry.url) ? (
+                    <a
+                      aria-label={`Open issue ${entry.identifier} externally`}
+                      href={entry.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      ↗
+                    </a>
+                  ) : null}
+                </div>
               ))
             )}
           </div>
@@ -397,7 +410,10 @@ export const ProjectWorkflows = ({
             className="action primary"
             type="button"
             onClick={() => {
-              onCreated(created, issue ? issuePrompt(issue) : undefined);
+              onCreated?.(
+                created,
+                issue ? issueKickoffPrompt(issue) : undefined
+              );
               onClose();
             }}
           >

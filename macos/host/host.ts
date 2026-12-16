@@ -12,11 +12,11 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 
-import { isThreadClient } from "../../shared/threads/record.js";
 import {
   sourceBranches,
   getGitHubIssueRepository,
-} from "../../vscode-extension/src/projects/git.js";
+} from "../../shared/projects/git.js";
+import { isThreadClient } from "../../shared/threads/record.js";
 import { HostAcpManager } from "./acp-manager.js";
 import { userShellEnvironment } from "./acp.js";
 import { HostAgentInstaller } from "./agent-installer.js";
@@ -45,6 +45,7 @@ import {
   projectIssues,
   projectPreview,
   saveProject,
+  workspaceInventory,
   workspaceStatuses,
 } from "./projects.js";
 import { HostThreads } from "./threads.js";
@@ -342,6 +343,12 @@ const command = (
         }
         return await workspaceContextItems(candidate);
       });
+      break;
+    }
+    case "workspaceInventory": {
+      respond(
+        async () => await workspaceInventory(process.env.MISCHIEF_PROFILE_DB)
+      );
       break;
     }
     case "workspaceStatus": {
@@ -854,11 +861,17 @@ const command = (
 };
 
 const startDaemon = async (): Promise<void> => {
-  const { shell } = userInfo();
-  if (shell === null || shell.length === 0) {
-    throw new Error("User login shell is unavailable");
+  try {
+    const { shell } = userInfo();
+    if (shell === null || shell.length === 0) {
+      throw new Error("User login shell is unavailable");
+    }
+    Object.assign(process.env, userShellEnvironment(shell, process.env));
+  } catch (error) {
+    process.stderr.write(
+      `Host is using its inherited environment: ${String(error)}\n`
+    );
   }
-  Object.assign(process.env, userShellEnvironment(shell, process.env));
   const socketPath =
     process.env.MISCHIEF_HOST_SOCKET ??
     path.join(homedir(), "Library/Application Support/Mischief/host.sock");
@@ -955,7 +968,7 @@ const startDaemon = async (): Promise<void> => {
           clients.add(client);
           writeClient(
             client,
-            `${JSON.stringify({ features: ["hostTurnQueue", "positionedTranscript", "projects", "workspaceContext", "workspaceActivateDiscovered"], type: "hello", version: 1 })}\n`
+            `${JSON.stringify({ features: ["hostTurnQueue", "positionedTranscript", "projects", "workspaceContext", "workspaceActivateDiscovered", "workspaceInventory"], type: "hello", version: 1 })}\n`
           );
           writeClient(
             client,

@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 
+import type { ProfileDatabase } from "../../../../shared/profile/profile-database";
 import { isThreadData } from "../../../../shared/threads/record";
 import type { ThreadData } from "../../../../shared/threads/record";
 import type { AgentId } from "../../agents/update";
 import type { HostEvent } from "../../host/host-client";
 import { isDefined, isNonEmpty, isNonZero } from "../../present";
-import type { ProfileDatabase } from "../../profile-database/profile-database";
 import type {
   AgentSessionOperations,
   AgentTreeNavigationOptions,

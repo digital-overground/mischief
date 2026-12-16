@@ -2,8 +2,10 @@ import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
-import { exec } from "../exec";
-import { isNonEmpty } from "../present";
+import { exec } from "./exec";
+
+const isNonEmpty = (value: string | undefined): value is string =>
+  value !== undefined && value.length > 0;
 
 const ISSUE_REPOSITORY_KEY = "mischief.githubIssueRepo";
 

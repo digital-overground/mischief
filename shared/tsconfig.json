@@ -8,6 +8,7 @@
     "acp/*.ts",
     "agents/*.ts",
     "projects/*.ts",
+    "profile/*.ts",
     "threads/*.ts",
     "webview/**/*.ts",
     "webview/**/*.tsx"

@@ -26,11 +26,18 @@ import type { AppSettings } from "../../shared/app-settings";
 import { isAppSettings } from "../../shared/app-settings";
 import { SvgIcon } from "../../shared/icons/icon";
 import {
+  isWorkspaceFact,
+  workspaceNavigation,
+} from "../../shared/projects/workspace-navigation";
+import type { WorkspaceFact } from "../../shared/projects/workspace-navigation";
+import {
   defaultAppearance,
   resolveAppearance,
 } from "../../shared/theme/appearance";
 import { useAppearance } from "../../shared/webview/appearance";
 import { ConfigControl } from "../../shared/webview/config-control";
+import { ProjectWorkflows } from "../../shared/webview/project-workflows";
+import type { ProjectAction } from "../../shared/webview/project-workflows";
 import { SettingsPanel } from "../../shared/webview/settings";
 import type { SettingsAction } from "../../shared/webview/settings";
 import { Composer as SharedComposer } from "../../shared/webview/thread/composer";
@@ -48,7 +55,6 @@ import { NavigatorPane } from "../../shared/webview/thread/navigator-pane";
 import type {
   NavigatorAction,
   NavigatorThread,
-  NavigatorWorkspace,
 } from "../../shared/webview/thread/navigator-pane";
 import { SkillPickerControl } from "../../shared/webview/thread/skill-picker-control";
 import { SplitView } from "../../shared/webview/thread/split-view";
@@ -60,8 +66,6 @@ import { UsageControl } from "../../shared/webview/thread/usage-control";
 import type { TranscriptAction } from "../../shared/webview/transcript/actions";
 import { installTranscriptHighlighting } from "../../shared/webview/transcript/highlight";
 import type { RenderedTranscriptItem } from "../../shared/webview/transcript/types";
-import { ProjectWorkflows } from "./projects";
-import type { ProjectAction } from "./projects";
 
 type AgentId = keyof typeof agentConfig;
 const isAgentId = (value: string): value is AgentId =>
@@ -98,16 +102,6 @@ interface Workspace {
   path: string;
   projectRoot: string | null;
   threads: Thread[];
-}
-interface GitStatus {
-  path: string;
-  projectHue?: number;
-  projectRoot?: string;
-  branch?: string;
-  linked: boolean;
-  changes: number;
-  ahead: number;
-  behind: number;
 }
 interface Library {
   attention: number;
@@ -218,28 +212,6 @@ interface AgentStatus {
   agentId: AgentId;
   version?: string;
 }
-const isProjectHue = (value: unknown): boolean =>
-  value === undefined ||
-  (typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= 0 &&
-    value < 360);
-const isGitStatus = (value: unknown): value is GitStatus =>
-  isRecord(value) &&
-  typeof value.path === "string" &&
-  (value.projectRoot === undefined || typeof value.projectRoot === "string") &&
-  isProjectHue(value.projectHue) &&
-  (value.branch === undefined || typeof value.branch === "string") &&
-  typeof value.linked === "boolean" &&
-  typeof value.changes === "number" &&
-  Number.isSafeInteger(value.changes) &&
-  value.changes >= 0 &&
-  typeof value.ahead === "number" &&
-  Number.isSafeInteger(value.ahead) &&
-  value.ahead >= 0 &&
-  typeof value.behind === "number" &&
-  Number.isSafeInteger(value.behind) &&
-  value.behind >= 0;
 const isAgentStatuses = (value: unknown): value is AgentStatus[] =>
   Array.isArray(value) &&
   value.every(
@@ -697,9 +669,8 @@ const App = (): React.JSX.Element => {
   };
   const [library, setLibrary] = useState<Library | null>(null);
   const [projectsSupported, setProjectsSupported] = useState(false);
-  const [workspaceStatus, setWorkspaceStatus] = useState<
-    Record<string, GitStatus>
-  >({});
+  const [workspaceFacts, setWorkspaceFacts] = useState<WorkspaceFact[]>([]);
+  const inventoryRequest = useRef(0);
   const [newThreadWorkspace, setNewThreadWorkspace] = useState<string | null>(
     null
   );
@@ -960,36 +931,46 @@ const App = (): React.JSX.Element => {
 
   const workspaces = useMemo(
     () =>
-      (library?.workspaces ?? []).map((workspace) => ({
-        ...workspace,
-        threads: hostThreads
-          .filter((thread) => thread.workspace === workspace.path)
-          .map((thread) => ({ ...thread, owner: "host" as const }))
-          .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-      })),
-    [hostThreads, library]
+      workspaceFacts
+        .filter((workspace) => workspace.active)
+        .map((workspace) => ({
+          ...workspace,
+          projectRoot: workspace.projectRoot ?? null,
+          threads: hostThreads
+            .filter((thread) => thread.workspace === workspace.path)
+            .map((thread) => ({ ...thread, owner: "host" as const }))
+            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        })),
+    [hostThreads, workspaceFacts]
   );
-  const refreshWorkspaceStatus = (): void => {
+  const refreshWorkspaceInventory = (): void => {
     if (!projectsSupported) {
       return;
     }
-    void request<unknown>("workspaceStatus", {})
+    inventoryRequest.current += 1;
+    const revision = inventoryRequest.current;
+    void request<unknown>("workspaceInventory", {})
       .then((value) => {
-        if (!Array.isArray(value) || !value.every(isGitStatus)) {
-          throw new Error("Host returned invalid Workspace status");
+        if (!Array.isArray(value) || !value.every(isWorkspaceFact)) {
+          throw new Error("Host returned an invalid Workspace inventory");
         }
-        setWorkspaceStatus(
-          Object.fromEntries(value.map((item: GitStatus) => [item.path, item]))
-        );
+        if (revision === inventoryRequest.current) {
+          setWorkspaceFacts(value);
+        }
       })
       .catch((error: unknown) => {
-        setNotice(error instanceof Error ? error.message : String(error));
+        if (revision === inventoryRequest.current) {
+          setNotice(error instanceof Error ? error.message : String(error));
+        }
       });
   };
   useEffect(() => {
     if (hostReady && library?.workspaces !== undefined && projectsSupported) {
-      refreshWorkspaceStatus();
+      refreshWorkspaceInventory();
     }
+    return () => {
+      inventoryRequest.current += 1;
+    };
   }, [hostReady, library?.workspaces, projectsSupported]);
   const selectedWorkspace = workspaces.find((workspace) =>
     workspace.threads.some((thread) => thread.id === selected)
@@ -1263,40 +1244,12 @@ const App = (): React.JSX.Element => {
     }
   };
 
-  const navigationWorkspaces: NavigatorWorkspace[] = workspaces.map(
-    (workspace) => ({
-      ahead: workspaceStatus[workspace.path]?.ahead ?? 0,
-      behind: workspaceStatus[workspace.path]?.behind ?? 0,
-      branch: workspaceStatus[workspace.path]?.branch,
-      changes: workspaceStatus[workspace.path]?.changes ?? 0,
-      current: true,
-      linked: workspaceStatus[workspace.path]?.linked ?? false,
-      name: workspace.name,
-      path: workspace.path,
-    })
+  const activePaths = new Set(workspaces.map(({ path }) => path));
+  const gitPaths = new Set(
+    workspaceFacts
+      .filter(({ projectRoot }) => projectRoot !== undefined)
+      .map(({ path }) => path)
   );
-  const activePaths = new Set(navigationWorkspaces.map(({ path }) => path));
-  const activeRoots = new Set(workspaces.map(({ projectRoot }) => projectRoot));
-  const gitInventory: NavigatorWorkspace[] = Object.values(
-    workspaceStatus
-  ).flatMap((item) =>
-    item.projectRoot === undefined || !activeRoots.has(item.projectRoot)
-      ? []
-      : [
-          {
-            ...item,
-            current: activePaths.has(item.path),
-            name: item.path.split("/").at(-1) ?? item.path,
-            projectHue:
-              appSettings.projectColors === false ? undefined : item.projectHue,
-          },
-        ]
-  );
-  const gitPaths = new Set(gitInventory.map(({ path }) => path));
-  const inventory = [
-    ...gitInventory,
-    ...navigationWorkspaces.filter(({ path }) => !gitPaths.has(path)),
-  ];
   const navigatorThreads: NavigatorThread[] = hostThreads.flatMap((thread) =>
     thread.workspace !== undefined
       ? [
@@ -1373,7 +1326,7 @@ const App = (): React.JSX.Element => {
     } else if (action.type === "addWorkspace" || action.type === "refresh") {
       send(action.type);
       if (action.type === "refresh") {
-        refreshWorkspaceStatus();
+        refreshWorkspaceInventory();
       }
     } else if (action.type === "newThread" && action.path !== undefined) {
       setNewThreadWorkspace(action.path);
@@ -1391,10 +1344,16 @@ const App = (): React.JSX.Element => {
     }
   };
 
-  const currentWorkspace =
-    navigationWorkspaces.find(
-      (workspace) => workspace.path === currentWorkspaceRecord?.path
-    ) ?? navigationWorkspaces[0];
+  const projectNavigation = workspaceNavigation(
+    appSettings.projectColors === false
+      ? workspaceFacts.map((workspace) => ({
+          ...workspace,
+          projectHue: undefined,
+        }))
+      : workspaceFacts,
+    currentWorkspaceRecord?.path,
+    true
+  );
   const interaction = selected === null ? undefined : interactions[selected];
   const running =
     selectedThread?.status === "running" ||
@@ -1426,7 +1385,7 @@ const App = (): React.JSX.Element => {
         disabled={state?.host !== "running"}
         onClick={() => {
           send("refresh");
-          refreshWorkspaceStatus();
+          refreshWorkspaceInventory();
         }}
         title="Refresh"
         type="button"
@@ -1464,24 +1423,7 @@ const App = (): React.JSX.Element => {
               expandAllRequest={0}
               headerActions={workspaceActions}
               onAction={navigatorAction}
-              projects={{
-                navigation: {
-                  current:
-                    currentWorkspace !== undefined
-                      ? {
-                          workspace: currentWorkspace,
-                          ...(typeof currentWorkspaceRecord?.projectRoot ===
-                          "string"
-                            ? {
-                                projectRoot: currentWorkspaceRecord.projectRoot,
-                              }
-                            : {}),
-                        }
-                      : undefined,
-                  inventory,
-                  workspaces: navigationWorkspaces,
-                },
-              }}
+              projects={projectNavigation}
               showAll
               showHistory
               threads={{

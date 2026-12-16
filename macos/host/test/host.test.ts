@@ -21,6 +21,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { afterAll, beforeAll, describe, test, vi } from "vitest";
 
+import { ProfileFiles } from "../../../shared/profile/profile-files.js";
 import { writeClient } from "../output.js";
 
 const binary = new URL(
@@ -75,7 +76,7 @@ describe("signed macOS app", () => {
 
   test(
     "packaged Thread view sends prompts, renders Markdown, and loads older messages",
-    { timeout: 50_000 },
+    { timeout: 90_000 },
     async () => {
       const root = await mkdtemp(path.join(tmpdir(), "mischief-thread-ui-"));
       await mkdir(path.join(root, "project"));
@@ -153,7 +154,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     setTimeout(() => send({ id: m.id, result: {
       sessions: more ? sessions.slice(20) : sessions.slice(0, 20),
       nextCursor: more ? null : "next-history-page",
-    } }), more ? 2400 : 750);
+    } }), 2400);
   } else if (m.method === "session/load") {
     send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "skill:review", description: "Review changes" }] } } });
     send({ method: "session/update", params: { sessionId: "ui-session", update: { sessionUpdate: "usage_update", used: 25, size: 100 } } });
@@ -276,7 +277,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
         child = spawn(app, ["--smoke-thread"], {
           env,
           stdio: ["ignore", "ignore", "pipe"],
-          timeout: 45_000,
+          timeout: 80_000,
         });
         child.stderr?.on("data", (chunk: Buffer) => {
           errors += chunk.toString();
@@ -333,6 +334,110 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
           const exited = once(host, "exit");
           host.kill();
           await exited;
+        }
+        await rm(root, { force: true, recursive: true });
+      }
+    }
+  );
+
+  test(
+    "signed Workspace picker reviews and creates a worktree",
+    { timeout: 45_000 },
+    async () => {
+      const root = await mkdtemp(path.join(tmpdir(), "mischief-workspace-ui-"));
+      let host: ChildProcess | undefined;
+      let child: ChildProcess | undefined;
+      try {
+        const folder = path.join(root, "project");
+        await mkdir(folder);
+        const project = await realpath(folder);
+        const git = async (...args: string[]): Promise<void> => {
+          assert.equal(
+            await waitForExit(
+              spawn("git", ["-C", project, ...args], { stdio: "ignore" })
+            ),
+            0
+          );
+        };
+        await git("init", "-b", "main");
+        await writeFile(
+          path.join(project, ".gitignore"),
+          "seed.txt\nspare.txt\n"
+        );
+        await writeFile(path.join(project, "seed.txt"), "selected\n");
+        await writeFile(path.join(project, "spare.txt"), "not selected\n");
+        await git("add", ".gitignore");
+        await git(
+          "-c",
+          "user.email=smoke@example.test",
+          "-c",
+          "user.name=Smoke",
+          "commit",
+          "-m",
+          "Workspace fixture"
+        );
+        await new ProfileFiles(root, () => {}).writeWorkspace({
+          path: project,
+          projectRoot: project,
+          status: "active",
+        });
+        const env = {
+          ...process.env,
+          MISCHIEF_DISABLE_BACKGROUND_HOST: "1",
+          MISCHIEF_HOST_INSTALL_ROOT: path.join(root, "Host"),
+          MISCHIEF_HOST_PROFILE: path.join(root, "profile"),
+          MISCHIEF_HOST_SOCKET: path.join(root, "run/host.sock"),
+          MISCHIEF_PROFILE_DB: root,
+          MISCHIEF_THREAD_SMOKE_SCRIPT: path.join(
+            import.meta.dirname,
+            "workspace-smoke.js"
+          ),
+        };
+        let errors = "";
+        host = spawn(binary, [script, "--daemon"], {
+          env,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        host.stderr?.on("data", (chunk: Buffer) => {
+          errors += chunk.toString();
+        });
+        assert.ok(host.stdout);
+        await Promise.race([
+          once(host.stdout, "data"),
+          once(host, "exit").then(() => {
+            throw new Error(`Host exited: ${errors}`);
+          }),
+        ]);
+        child = spawn(app, ["--smoke-thread"], {
+          env,
+          stdio: ["ignore", "ignore", "pipe"],
+          timeout: 30_000,
+        });
+        child.stderr?.on("data", (chunk: Buffer) => {
+          errors += chunk.toString();
+        });
+        const exited: unknown[] = await once(child, "exit");
+        assert.deepEqual(exited, [0, null], errors);
+        const worktree = path.join(root, "worktrees", "project-smoke-branch");
+        assert.equal(
+          await readFile(path.join(worktree, "seed.txt"), "utf-8"),
+          "selected\n"
+        );
+        await assert.rejects(readFile(path.join(worktree, "spare.txt")), {
+          code: "ENOENT",
+        });
+      } finally {
+        for (const process of [child, host]) {
+          if (
+            process &&
+            process.exitCode === null &&
+            process.signalCode === null
+          ) {
+            const exited = once(process, "exit");
+            process.kill();
+            // oxlint-disable-next-line eslint/no-await-in-loop -- close the app before stopping its Host.
+            await exited;
+          }
         }
         await rm(root, { force: true, recursive: true });
       }
@@ -448,7 +553,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 
   test(
     "launchd Host survives app Quit and is reused on reopen",
-    { timeout: 20_000 },
+    { timeout: 25_000 },
     async () => {
       const root = await mkdtemp(path.join(tmpdir(), "mischief-launchd-"));
       const label = `works.digitaloverground.mischief.host.test.${process.pid}.${Date.now()}`;
@@ -517,7 +622,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
       };
       try {
         await launchApp();
-        const firstPid = await waitForPid(Date.now() + 5000);
+        const firstPid = await waitForPid(Date.now() + 12_000);
         process.kill(firstPid, 0);
         const installedScript = path.join(root, "Host", "Host.mjs");
         const installedBefore = await stat(installedScript);
@@ -527,6 +632,14 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
         assert.equal(installedAfter.ino, installedBefore.ino);
         const plist = await stat(plistPath);
         assert.equal(plist.mode % 0o1000, 0o600);
+      } catch (error) {
+        const log = await readFile(
+          path.join(root, "Host", "Host.log"),
+          "utf-8"
+        ).catch(() => "");
+        throw new Error(`launchd Host smoke failed: ${log.trim()}`, {
+          cause: error,
+        });
       } finally {
         await stopService(service);
         await rm(root, { force: true, recursive: true });

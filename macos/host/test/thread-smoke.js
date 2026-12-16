@@ -125,8 +125,8 @@ check(
 await waitFor(
   () =>
     document
-      .querySelector(".workspace-row .workspace-branch")
-      ?.textContent?.includes("main") === true,
+      .querySelector(".workspace-row .workspace-label .name")
+      ?.textContent?.trim() === "main",
   "Workspace Git branch was not shown in the shared navigator"
 );
 const footer = document.querySelector(".mac-thread .footer-row");
@@ -319,7 +319,9 @@ if (!(divider instanceof HTMLElement)) {
 }
 const workspaceList = document.querySelector("#navigator-list");
 const threadLabel = workspaceList?.querySelector(".thread-row .name");
-const branchLabel = workspaceList?.querySelector(".workspace-branch");
+const branchLabel = workspaceList?.querySelector(
+  ".workspace-row .workspace-label .name"
+);
 if (!workspaceList || !threadLabel || !branchLabel) {
   throw new Error("Navigator overflow fixtures missing");
 }
@@ -1131,6 +1133,10 @@ await waitFor(
   "Linked Workspace review did not open"
 );
 check(
+  document.querySelector(".project-flow[open]") === null,
+  "The name picker remained open behind Workspace review"
+);
+check(
   document
     .querySelector("#new-workspace-dialog")
     ?.textContent?.includes("smoke-branch"),
@@ -1144,8 +1150,8 @@ if (!(cancelWorkspace instanceof HTMLButtonElement)) {
 }
 cancelWorkspace.click();
 await waitFor(
-  () => document.querySelector(".project-flow[open]") === null,
-  "Cancel Workspace did not dismiss chooser"
+  () => document.querySelector("#new-workspace-dialog[open]") === null,
+  "Cancel Workspace did not dismiss review"
 );
 rowActions.click();
 await waitFor(

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
+import { ProjectWorkflows } from "../../../shared/webview/project-workflows";
+import type { ProjectAction } from "../../../shared/webview/project-workflows";
 import { postMessage } from "./bridge";
 import { ButtonTooltip } from "./button-tooltip";
 import { NavigatorPane } from "./navigator-pane";
@@ -15,8 +17,46 @@ const initialState: Extract<HostToWebviewMessage, { type: "state" }> = {
   type: "state",
 };
 
+const workflowLookups = new Map<
+  number,
+  {
+    resolve: (value: unknown) => void;
+    reject: (error: Error) => void;
+  }
+>();
+let workflowRequestId = 0;
+
+const requestWorkspaceLookup = async <T,>(
+  action: string,
+  fields: Record<string, unknown>
+): Promise<T> => {
+  workflowRequestId += 1;
+  const requestId = workflowRequestId;
+  // oxlint-disable-next-line promise/avoid-new -- correlate the response sent by the extension.
+  const result = await new Promise<unknown>((resolve, reject) => {
+    workflowLookups.set(requestId, { reject, resolve });
+    postMessage({ action, fields, requestId, type: "workspaceWorkflowLookup" });
+  });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- callers specify the contract of this correlated request.
+  return result as T;
+};
+
+const finishWorkspaceLookup = (
+  result: Extract<HostToWebviewMessage, { type: "workspaceWorkflowResult" }>
+): void => {
+  const pending = workflowLookups.get(result.requestId);
+  workflowLookups.delete(result.requestId);
+  if ("error" in result) {
+    pending?.reject(new Error(result.error));
+  } else {
+    pending?.resolve(result.value);
+  }
+};
+
 export const App = (): React.JSX.Element => {
   const [snapshot, setSnapshot] = useState(initialState);
+  const [workspaceWorkflow, setWorkspaceWorkflow] =
+    useState<ProjectAction | null>(null);
   const [contextItems, setContextItems] = useState<string[]>([]);
   const [hostConnection, setHostConnection] = useState<{
     message?: string;
@@ -35,7 +75,11 @@ export const App = (): React.JSX.Element => {
 
   useEffect(() => {
     const receive = (event: MessageEvent<HostToWebviewMessage>): void => {
-      if (event.data.type === "hostConnection") {
+      if (event.data.type === "showWorkspaceWorkflow") {
+        setWorkspaceWorkflow(event.data.action);
+      } else if (event.data.type === "workspaceWorkflowResult") {
+        finishWorkspaceLookup(event.data);
+      } else if (event.data.type === "hostConnection") {
         setHostConnection({
           ...(event.data.message === undefined
             ? {}
@@ -103,6 +147,10 @@ export const App = (): React.JSX.Element => {
     postMessage({ type: "ready" });
     return () => {
       window.removeEventListener("message", receive);
+      for (const pending of workflowLookups.values()) {
+        pending.reject(new Error("Workspace picker closed"));
+      }
+      workflowLookups.clear();
     };
   }, []);
 
@@ -154,6 +202,24 @@ export const App = (): React.JSX.Element => {
       </main>
       <SettingsDialog icons={snapshot.agentIcons} />
       <ProjectSetupDialog />
+      {workspaceWorkflow ? (
+        <ProjectWorkflows
+          key={`${workspaceWorkflow.type}:${workspaceWorkflow.project}`}
+          action={workspaceWorkflow}
+          request={requestWorkspaceLookup}
+          onClose={() => {
+            setWorkspaceWorkflow(null);
+          }}
+          onReview={(review) => {
+            setWorkspaceWorkflow(null);
+            postMessage({
+              ...review,
+              path: workspaceWorkflow.project,
+              type: "reviewWorkspace",
+            });
+          }}
+        />
+      ) : null}
       <ButtonTooltip />
       {hostConnection.state === "connected" ? null : (
         <div
