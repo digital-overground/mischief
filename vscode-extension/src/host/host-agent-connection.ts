@@ -4,6 +4,7 @@ import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import { ThreadInteractions } from "../../../shared/acp/interactions";
 import { ThreadTranscript } from "../../../shared/acp/transcript-restore";
 import type { TranscriptEvent } from "../../../shared/acp/transcript-restore";
+import type { HostEvent } from "../../../shared/host/host-client";
 import { isAgentId } from "../../../shared/threads/record";
 import type { AgentId } from "../agents/update";
 import { configOptions, translateSessionUpdate } from "../threads/acp/acp";
@@ -17,7 +18,6 @@ import type {
   AgentUpdate,
   PromptImage,
 } from "../threads/model";
-import type { HostEvent } from "./host-client";
 
 interface HostTransport {
   supports?: (feature: string) => boolean | undefined;

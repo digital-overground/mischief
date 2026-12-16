@@ -7,6 +7,7 @@
     "app-settings.ts",
     "acp/*.ts",
     "agents/*.ts",
+    "host/*.ts",
     "projects/*.ts",
     "profile/*.ts",
     "threads/*.ts",

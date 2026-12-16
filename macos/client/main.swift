@@ -45,32 +45,6 @@ private func installHost() throws -> URL {
     return root
 }
 
-private func openHostSocket(_ path: String) throws -> FileHandle {
-    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard descriptor >= 0 else { throw POSIXError(.ENOTSOCK) }
-    var address = sockaddr_un()
-    address.sun_family = sa_family_t(AF_UNIX)
-    let bytes = path.utf8CString
-    guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-        Darwin.close(descriptor)
-        throw POSIXError(.ENAMETOOLONG)
-    }
-    withUnsafeMutableBytes(of: &address.sun_path) { destination in
-        bytes.withUnsafeBytes { source in destination.copyBytes(from: source) }
-    }
-    let connected = withUnsafePointer(to: &address) { pointer in
-        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-        }
-    }
-    guard connected == 0 else {
-        let failure = POSIXErrorCode(rawValue: errno) ?? .ECONNREFUSED
-        Darwin.close(descriptor)
-        throw POSIXError(failure)
-    }
-    return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-}
-
 private func runLaunchctl(_ arguments: [String]) throws -> Int32 {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
@@ -150,6 +124,7 @@ private struct HostMessage: Decodable {
     let attention: Int?
     let path: String?
     let message: String?
+    let state: String?
     let features: [String]?
 }
 
@@ -162,9 +137,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     private var clientPage: URL { clientAssets.appendingPathComponent("index.html") }
     private var window: NSWindow?
     private var webView: WKWebView?
-    private var host: FileHandle?
+    private var bridge: Process?
+    private var bridgeInput: FileHandle?
+    private var bridgeOutput: FileHandle?
+    private var bridgePending = Data()
     private var hostFeatures = Set<String>()
-    private var hostAttempt = UUID()
     private var hostConnecting = false
     private var hostError: String?
     private var installedHost: URL?
@@ -177,6 +154,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     private var pendingSettings = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        signal(SIGPIPE, SIG_IGN) // A closed bridge pipe is a recoverable write error.
         NSApp.setActivationPolicy(backgroundSmoke ? .accessory : .regular)
         precondition(!backgroundSmoke || NSApp.activationPolicy() == .accessory, "Smoke app must not activate")
         let menu = NSMenu()
@@ -219,7 +197,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         openWindow()
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--smoke-library") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.verifyLibraryLoaded() }
+            verifyLibraryLoaded(deadline: .now() + 15)
         }
         if arguments.contains("--smoke-install-host") || arguments.contains("--smoke-launch-host") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NSApp.terminate(nil) }
@@ -284,9 +262,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
-        hostAttempt = UUID()
-        host?.readabilityHandler = nil
-        try? host?.close()
+        stopHostBridge()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -356,7 +332,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     }
 
     private func restartHost() {
-        guard host == nil, !hostConnecting else { return }
+        guard pid == nil, !hostConnecting else { return }
         do {
             let installed = try installedHost ?? installHost()
             installedHost = installed
@@ -476,8 +452,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
                let data = try? JSONSerialization.data(withJSONObject: ["type": "appearance", "value": saved]) {
                 forwardHostMessage(data)
             }
-            // Reconnect only the client so snapshots and pending interactions reach the mounted page.
-            if let host { hostDisconnected(host) }
+            // Re-subscribe so snapshots and pending interactions reach the mounted page.
             if installedHost != nil { startHost() } else { updatePage() }
         case "appearanceChanged":
             guard message.frameInfo.isMainFrame, message.webView === webView else { return }
@@ -505,7 +480,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         case "restart":
             restartHost()
         case "reconnect":
-            startHost()
+            if pid == nil, !hostConnecting { startHost() }
         case "notify", "refresh":
             send(["type": "command", "action": action])
         case "addWorkspace":
@@ -599,84 +574,75 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     }
 
     private func startHost() {
-        guard host == nil, !hostConnecting else { return }
-        let attempt = UUID()
-        hostAttempt = attempt
+        stopHostBridge()
+        clearHostState()
         hostConnecting = true
         hostError = nil
-        pid = nil
-        let socketPath = ProcessInfo.processInfo.environment["MISCHIEF_HOST_SOCKET"] ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Mischief/host.sock").path
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            var connection: FileHandle?
-            // The Host can try two login shells for up to five seconds each.
-            for _ in 0 ..< 240 {
-                if let opened = try? openHostSocket(socketPath) {
-                    connection = opened
-                    break
-                }
-                Thread.sleep(forTimeInterval: 0.05)
-            }
-            DispatchQueue.main.async {
-                guard let self, self.hostAttempt == attempt else {
-                    try? connection?.close()
-                    return
-                }
-                guard let connection else {
-                    self.hostConnecting = false
-                    self.hostError = "Could not connect to the background Host."
-                    self.updatePage()
-                    return
-                }
-                self.attachHost(connection)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                    guard let self, self.hostAttempt == attempt, self.hostConnecting else { return }
-                    self.hostError = "The background Host did not respond."
-                    self.hostDisconnected(connection)
+        guard let resources = Bundle.main.resourceURL else { return }
+        let process = Process()
+        let input = Pipe()
+        let output = Pipe()
+        process.executableURL = resources.appendingPathComponent("node")
+        process.arguments = [resources.appendingPathComponent("HostBridge.mjs").path]
+        process.standardInput = input
+        process.standardOutput = output
+        let readable = output.fileHandleForReading
+        do {
+            try process.run()
+            bridge = process
+            bridgeInput = input.fileHandleForWriting
+            bridgeOutput = readable
+            readable.readabilityHandler = { [weak self] handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty { handle.readabilityHandler = nil }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.bridgeOutput === handle else { return }
+                    if chunk.isEmpty {
+                        self.hostBridgeDisconnected()
+                    } else {
+                        self.receiveBridge(chunk)
+                    }
                 }
             }
+        } catch {
+            hostConnecting = false
+            hostError = "Could not start Host connection: \(error.localizedDescription)"
         }
         updatePage()
     }
 
-    private func attachHost(_ connection: FileHandle) {
-        host = connection
-        var pending = Data()
-        connection.readabilityHandler = { [weak self] readable in
-            let chunk = readable.availableData
-            if chunk.isEmpty {
-                DispatchQueue.main.async { [weak self] in self?.hostDisconnected(readable) }
-                return
-            }
-            pending.append(chunk)
-            while let newline = pending.firstIndex(of: 10) {
-                let line = Data(pending.prefix(upTo: newline))
-                pending.removeSubrange(...newline)
-                guard let message = try? JSONDecoder().decode(HostMessage.self, from: line) else { continue }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.host === readable else { return }
-                    self.handle(message)
-                    self.forwardHostMessage(line)
-                }
-            }
-        }
-        do {
-            try connection.write(contentsOf: Data("{\"type\":\"hello\",\"version\":1}\n".utf8))
-        } catch {
-            hostDisconnected(connection)
+    private func receiveBridge(_ chunk: Data) {
+        bridgePending.append(chunk)
+        while let newline = bridgePending.firstIndex(of: 10) {
+            let line = Data(bridgePending.prefix(upTo: newline))
+            bridgePending.removeSubrange(...newline)
+            guard let message = try? JSONDecoder().decode(HostMessage.self, from: line) else { continue }
+            handle(message)
+            forwardHostMessage(line)
         }
     }
 
-    private func hostDisconnected(_ connection: FileHandle) {
-        guard host === connection else { return }
-        connection.readabilityHandler = nil
-        try? connection.close()
-        host = nil
+    private func stopHostBridge() {
+        bridgeOutput?.readabilityHandler = nil
+        try? bridgeInput?.close()
+        bridgeInput = nil
+        bridgeOutput = nil
+        bridge = nil
+        bridgePending = Data()
+    }
+
+    private func clearHostState() {
         hostFeatures = []
-        hostConnecting = false
         pid = nil
         badge = 0
         NSApp.dockTile.badgeLabel = nil
+    }
+
+    private func hostBridgeDisconnected() {
+        stopHostBridge()
+        clearHostState()
+        hostConnecting = false
+        hostError = "Host connection process stopped."
         updatePage()
     }
 
@@ -684,8 +650,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         switch message.type {
         case "hello":
             hostFeatures = Set(message.features ?? [])
+        case "hostConnection":
+            clearHostState()
+            hostConnecting = message.state == "connecting"
+            hostError = message.message
+            updatePage()
         case "state":
-            guard host != nil, let pid = message.pid, pid > 0, let badge = message.badge, badge >= 0,
+            guard let pid = message.pid, pid > 0, let badge = message.badge, badge >= 0,
                   let view = message.view, ["home", "diagnostic"].contains(view) else { return }
             hostConnecting = false
             hostError = nil
@@ -749,18 +720,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     }
 
     private func send(_ message: [String: Any]) {
-        guard let host else {
-            if let requestId = message["requestId"] as? String,
-               let data = try? JSONSerialization.data(withJSONObject: ["type": "result", "requestId": requestId, "error": "Mischief Host disconnected; draft kept. Reconnect before retrying."]) {
-                forwardHostMessage(data)
+        if let bridgeInput, let data = try? JSONSerialization.data(withJSONObject: message) {
+            do {
+                try bridgeInput.write(contentsOf: data + Data([10]))
+                return
+            } catch {
+                hostBridgeDisconnected()
             }
-            return
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
-        do {
-            try host.write(contentsOf: data + Data([10]))
-        } catch {
-            hostDisconnected(host)
+        if let requestId = message["requestId"] as? String,
+           let data = try? JSONSerialization.data(withJSONObject: ["type": "result", "requestId": requestId, "error": "Mischief Host disconnected; draft kept. Reconnect before retrying."]) {
+            forwardHostMessage(data)
         }
     }
 
@@ -832,7 +802,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         return String(data: data, encoding: .utf8)!.dropFirst().dropLast().description
     }
 
-    func verifyLibraryLoaded() {
+    private func verifyLibraryLoaded(deadline: DispatchTime) {
         let probe = """
             window.libraryReady === true &&
             getComputedStyle(document.body).fontFamily.includes('IBM Plex Sans') &&
@@ -841,7 +811,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             document.fonts.check('11px "Lilex"')
             """
         webView?.evaluateJavaScript(probe) { result, _ in
-            if result as? Bool == true { NSApp.terminate(nil) } else { exit(1) }
+            if result as? Bool == true {
+                NSApp.terminate(nil)
+            } else if DispatchTime.now() < deadline {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    self.verifyLibraryLoaded(deadline: deadline)
+                }
+            } else {
+                fputs("Library or bundled fonts did not load: \(self.hostError ?? "no Host error")\n", stderr)
+                exit(1)
+            }
         }
     }
 

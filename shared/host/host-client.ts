@@ -21,6 +21,7 @@ export type HostEvent = Record<string, unknown> & { type: string };
 export type HostConnectionState = "connecting" | "connected" | "unreachable";
 
 export interface HostConnectionStatus {
+  features?: readonly string[];
   message?: string;
   state: HostConnectionState;
 }
@@ -73,7 +74,13 @@ const startLaunchdHost = async (): Promise<void> => {
   if (process.platform !== "darwin") {
     throw new Error("Mischief Host requires macOS");
   }
-  const service = `gui/${String(process.getuid?.() ?? -1)}/works.digitaloverground.mischief.host`;
+  if (process.env.MISCHIEF_DISABLE_BACKGROUND_HOST === "1") {
+    return;
+  }
+  const label =
+    process.env.MISCHIEF_HOST_JOB_LABEL ??
+    "works.digitaloverground.mischief.host";
+  const service = `gui/${String(process.getuid?.() ?? -1)}/${label}`;
   const child = spawn("/bin/launchctl", ["kickstart", service], {
     stdio: "ignore",
   });
@@ -112,7 +119,6 @@ export class HostClient {
   >();
   private connectionStatus: HostConnectionStatus = { state: "connecting" };
   private readonly listeners = new Set<(event: HostEvent) => void>();
-  private features: unknown[] = [];
   private latestThreads?: HostEvent;
   private readonly options: HostClientOptions;
   private pendingInput = "";
@@ -173,7 +179,7 @@ export class HostClient {
 
   supports(feature: string): boolean | undefined {
     return this.connectionStatus.state === "connected"
-      ? this.features.includes(feature)
+      ? (this.connectionStatus.features?.includes(feature) ?? false)
       : undefined;
   }
 
@@ -181,23 +187,43 @@ export class HostClient {
     action: string,
     fields: Record<string, unknown> = {}
   ): Promise<unknown> {
-    const { socket } = this;
-    if (this.closed || !socket || this.connectionStatus.state !== "connected") {
-      throw new Error("Mischief Host is unreachable");
-    }
+    const socket = this.connectedSocket();
     const requestId = randomUUID();
-    const message = `${JSON.stringify({ ...fields, action, requestId, type: "command" })}\n`;
-    if (Buffer.byteLength(message) > MAX_PENDING_INPUT) {
-      throw new Error(
-        "Message is too large to send (8 MB limit). Remove an image or send a smaller one."
-      );
-    }
+    const message = HostClient.command(action, { ...fields, requestId });
     // oxlint-disable-next-line promise/avoid-new -- the Host result settles this request by ID.
     const result = new Promise<unknown>((resolve, reject) => {
       this.requests.set(requestId, { reject, resolve });
     });
     socket.write(message);
     return await result;
+  }
+
+  send(action: string, fields: Record<string, unknown>): void {
+    this.connectedSocket().write(HostClient.command(action, fields));
+  }
+
+  private connectedSocket(): Socket {
+    if (
+      this.closed ||
+      !this.socket ||
+      this.connectionStatus.state !== "connected"
+    ) {
+      throw new Error("Mischief Host is unreachable");
+    }
+    return this.socket;
+  }
+
+  private static command(
+    action: string,
+    fields: Record<string, unknown>
+  ): string {
+    const message = `${JSON.stringify({ ...fields, action, type: "command" })}\n`;
+    if (Buffer.byteLength(message) > MAX_PENDING_INPUT) {
+      throw new Error(
+        "Message is too large to send (8 MB limit). Remove an image or send a smaller one."
+      );
+    }
+    return message;
   }
 
   close(): void {
@@ -230,15 +256,24 @@ export class HostClient {
     while (!this.closed && Date.now() < deadline) {
       try {
         const socket = await openSocket(socketPath);
+        if (this.closed) {
+          socket.destroy();
+          break;
+        }
         this.attach(socket);
         await this.handshake();
-        this.setConnectionStatus({ state: "connected" });
-        return;
+        if (this.socket === socket) {
+          return;
+        }
+        throw new Error("Mischief Host disconnected during handshake");
       } catch (error) {
         lastError = error;
-        this.socket?.destroy();
-        this.socket = undefined;
-        await delay(50);
+        if (this.socket) {
+          this.disconnected(this.socket, new Error(errorMessage(error)));
+        }
+        if (!this.closed) {
+          await delay(50);
+        }
       }
     }
     const failure = new Error(
@@ -277,12 +312,17 @@ export class HostClient {
     this.socket?.write(
       `${JSON.stringify({ type: "hello", version: PROTOCOL_VERSION })}\n`
     );
-    await Promise.race([
-      hello,
-      delay(5000).then(() => {
-        throw new Error("Mischief Host handshake timed out");
-      }),
-    ]);
+    const timeout = new AbortController();
+    try {
+      await Promise.race([
+        hello,
+        delay(5000, undefined, { signal: timeout.signal }).then(() => {
+          throw new Error("Mischief Host handshake timed out");
+        }),
+      ]);
+    } finally {
+      timeout.abort();
+    }
   }
 
   private receive(chunk: string): void {
@@ -292,7 +332,7 @@ export class HostClient {
       return;
     }
     let end = this.pendingInput.indexOf("\n");
-    while (end !== -1) {
+    while (end !== -1 && this.socket?.destroyed === false && !this.closed) {
       const line = this.pendingInput.slice(0, end);
       this.pendingInput = this.pendingInput.slice(end + 1);
       let message: unknown;
@@ -323,15 +363,30 @@ export class HostClient {
         this.socket?.destroy(new Error("Incompatible Mischief Host protocol"));
         return;
       }
-      this.features =
-        "features" in message && Array.isArray(message.features)
-          ? message.features
-          : [];
       const handshake = this.requests.get("__hello");
       if (handshake) {
+        const features =
+          "features" in message && Array.isArray(message.features)
+            ? message.features.filter(
+                (feature): feature is string => typeof feature === "string"
+              )
+            : [];
         this.requests.delete("__hello");
+        this.setConnectionStatus({ features, state: "connected" });
         handshake.resolve(message);
       }
+      return;
+    }
+    if (this.connectionStatus.state !== "connected") {
+      this.socket?.destroy(
+        new Error(
+          message.type === "error" &&
+            "message" in message &&
+            typeof message.message === "string"
+            ? message.message
+            : "Mischief Host sent a message before the handshake"
+        )
+      );
       return;
     }
     if (
@@ -381,6 +436,9 @@ export class HostClient {
       return;
     }
     this.socket = undefined;
+    socket.destroy();
+    this.latestThreads = undefined;
+    this.queuedEvents.length = 0;
     this.rejectRequests(error);
     this.setConnectionStatus({ message: error.message, state: "unreachable" });
     this.scheduleReconnect();

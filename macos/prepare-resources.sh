@@ -34,6 +34,7 @@ chmod +x "$resources/node"
 codesign --force --sign "$identity" --options runtime --entitlements node.entitlements "$resources/node"
 PATH="$resources:$PATH" bash build-client.sh "$resources"
 PATH="$resources:$PATH" ./node_modules/.bin/esbuild host/host.ts --bundle --platform=node --format=esm --outfile="$resources/Host.mjs"
+PATH="$resources:$PATH" ./node_modules/.bin/esbuild client/host-bridge.ts --bundle --platform=node --format=esm --outfile="$resources/HostBridge.mjs"
 xcrun swift client/icon.swift ../vscode-extension/media/icon.png "$resources/Mischief.png"
 sips -s format icns "$resources/Mischief.png" --out "$resources/Mischief.icns" >/dev/null
 rm "$resources/Mischief.png"

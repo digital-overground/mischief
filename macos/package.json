@@ -8,9 +8,9 @@
     "preview:workspaces": "bash client/preview-workspaces.sh",
     "test": "vitest run --maxWorkers=2",
     "typecheck": "tsc --noEmit",
-    "format": "oxfmt -c ../vscode-extension/oxfmt.config.ts host/*.ts host/test/*.ts host/test/*.js client/*.tsx client/*.css client/*.html package.json README.md",
-    "format:check": "oxfmt --check -c ../vscode-extension/oxfmt.config.ts host/*.ts host/test/*.ts host/test/*.js client/*.tsx client/*.css client/*.html package.json README.md",
-    "lint": "oxlint -c ../vscode-extension/oxlint.config.ts --deny-warnings host/*.ts host/test/*.ts host/test/*.js client/*.tsx",
+    "format": "oxfmt -c ../vscode-extension/oxfmt.config.ts host/*.ts host/test/*.ts host/test/*.js client/*.ts client/*.tsx client/*.css client/*.html package.json README.md",
+    "format:check": "oxfmt --check -c ../vscode-extension/oxfmt.config.ts host/*.ts host/test/*.ts host/test/*.js client/*.ts client/*.tsx client/*.css client/*.html package.json README.md",
+    "lint": "oxlint -c ../vscode-extension/oxlint.config.ts --deny-warnings host/*.ts host/test/*.ts host/test/*.js client/*.ts client/*.tsx",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm build && pnpm test"
   },
   "dependencies": {
