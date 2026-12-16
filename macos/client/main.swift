@@ -152,12 +152,23 @@ private struct HostMessage: Decodable {
     let path: String?
     let threadId: String?
     let message: String?
+    let features: [String]?
 }
 
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, UNUserNotificationCenterDelegate {
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
+    private let toolbarItems: [NSToolbarItem.Identifier] = [.flexibleSpace, .init("Attention")]
+    private let attentionLabel = NSTextField(labelWithString: "")
+    private let backgroundSmoke = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--smoke-") }
+    private let devClientAssets = ProcessInfo.processInfo.environment["MISCHIEF_CLIENT_ASSETS"].flatMap { path in
+        path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath() : nil
+    }
+    private var clientAssets: URL { devClientAssets ?? Bundle.main.resourceURL! }
+    private var clientPage: URL { clientAssets.appendingPathComponent("index.html") }
+    private lazy var themeCSS = (try? String(contentsOf: clientAssets.appendingPathComponent("theme.css"), encoding: .utf8)) ?? ""
     private var window: NSWindow?
     private var webView: WKWebView?
     private var host: FileHandle?
+    private var hostFeatures = Set<String>()
     private var hostAttempt = UUID()
     private var installedHost: URL?
     private var pid: Int?
@@ -168,10 +179,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     private var pendingSelection: (String, String)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
+        NSApp.setActivationPolicy(backgroundSmoke ? .accessory : .regular)
+        precondition(!backgroundSmoke || NSApp.activationPolicy() == .accessory, "Smoke app must not activate")
         let menu = NSMenu()
         let app = NSMenuItem()
         app.submenu = NSMenu()
+        if devClientAssets != nil {
+            let reload = NSMenuItem(title: "Reload Client", action: #selector(reloadClient), keyEquivalent: "r")
+            reload.target = self
+            app.submenu?.addItem(reload)
+        }
         app.submenu?.addItem(withTitle: "Quit Mischief", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(app)
         NSApp.mainMenu = menu
@@ -198,6 +215,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NSApp.terminate(nil) }
         }
         if arguments.contains("--smoke-close") {
+            guard let window, let webView else { fatalError("Diagnostic window did not open") }
+            precondition(window.toolbar?.items.map(\.itemIdentifier) == toolbarItems, "Native toolbar items are missing")
+            precondition(webView.convert(webView.bounds, to: nil).maxY <= window.contentLayoutRect.maxY, "Web content overlaps the native title bar")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 guard let window = self.window else { fatalError("Diagnostic window did not open") }
                 window.performClose(nil)
@@ -242,22 +262,164 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         } else {
             let config = WKWebViewConfiguration()
             config.userContentController.add(self, name: "diagnostic")
+            if !backgroundSmoke,
+               let saved = UserDefaults.standard.dictionary(forKey: "MischiefClientView"),
+               let data = try? JSONSerialization.data(withJSONObject: saved),
+               let json = String(data: data, encoding: .utf8) {
+                config.userContentController.addUserScript(WKUserScript(
+                    source: "window.savedMischiefView = \(json)",
+                    injectionTime: .atDocumentStart, forMainFrameOnly: true
+                ))
+            }
             let web = WKWebView(frame: .zero, configuration: config)
             web.navigationDelegate = self
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            web.uiDelegate = self
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "Mischief"
+            window.titlebarAppearsTransparent = true
+            window.toolbarStyle = .unifiedCompact
+            window.toolbar = makeToolbar()
+            window.appearance = NSAppearance(named: .darkAqua)
             window.minSize = NSSize(width: 900, height: 600)
             window.isReleasedWhenClosed = false
             window.center()
-            window.contentView = web
+            if !backgroundSmoke {
+                window.setFrameAutosaveName("MischiefMain")
+            }
+            let content = NSView()
+            content.wantsLayer = true
+            content.layer?.backgroundColor = themeColor("bg-alt", fallback: .windowBackgroundColor).cgColor
+            window.contentView = content
+            web.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(web)
+            let visibleContent = window.contentLayoutGuide as! NSLayoutGuide
+            NSLayoutConstraint.activate([
+                web.topAnchor.constraint(equalTo: visibleContent.topAnchor),
+                web.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+                web.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                web.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            ])
             window.delegate = self
             self.window = window
             self.webView = web
-            let page = Bundle.main.resourceURL!.appendingPathComponent("index.html")
-            web.loadFileURL(page, allowingReadAccessTo: Bundle.main.resourceURL!)
+            web.loadFileURL(clientPage, allowingReadAccessTo: clientAssets)
             window.makeKeyAndOrderFront(nil)
         }
-        NSApp.activate(ignoringOtherApps: true)
+        if !backgroundSmoke { NSApp.activate(ignoringOtherApps: true) }
+    }
+
+    private func themeColor(_ name: String, fallback: NSColor) -> NSColor {
+        guard let declaration = themeCSS.split(separator: "\n").first(where: {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("--hl-\(name):")
+        }), let hex = declaration.split(separator: "#").last?.prefix(6),
+              let value = UInt32(hex, radix: 16) else { return fallback }
+        return NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255, green: CGFloat((value >> 8) & 255) / 255, blue: CGFloat(value & 255) / 255, alpha: 1)
+    }
+
+    private func makeToolbar() -> NSToolbar {
+        attentionLabel.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        attentionLabel.textColor = themeColor("warning", fallback: .systemOrange)
+        attentionLabel.stringValue = "\(badge) NEED ATTENTION"
+        let toolbar = NSToolbar(identifier: "MischiefToolbar")
+        toolbar.delegate = self
+        return toolbar
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard identifier.rawValue == "Attention" else { return nil }
+        let item = NSToolbarItem(itemIdentifier: identifier)
+        item.label = "Attention"
+        item.view = attentionLabel
+        return item
+    }
+
+    private func restartHost() {
+        guard host == nil, let installedHost else { return }
+        do {
+            try startBackgroundHost(installedHost)
+            startHost()
+        } catch {
+            permission = "Background Host failed: \(error.localizedDescription)"
+            updatePage()
+        }
+    }
+
+    private func addWorkspace() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.begin { response in
+            if response == .OK, let path = panel.url?.path {
+                self.send(["type": "command", "action": "addWorkspace", "path": path])
+            }
+        }
+    }
+
+    @objc private func reloadClient() {
+        webView?.reloadFromOrigin()
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        guard prompt == "Rename Thread", frame.isMainFrame, let window else {
+            completionHandler(nil)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = prompt
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        let input = NSTextField(string: defaultText ?? "")
+        input.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
+        alert.accessoryView = input
+        alert.beginSheetModal(for: window) { response in
+            completionHandler(response == .alertFirstButtonReturn ? input.stringValue : nil)
+        }
+        if backgroundSmoke {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                precondition(window.attachedSheet === alert.window && alert.window.isVisible, "Rename sheet is not visible")
+                input.stringValue = "Renamed UI smoke Thread"
+                window.endSheet(alert.window, returnCode: .alertFirstButtonReturn)
+            }
+        }
+    }
+
+    private func browserLink(_ action: WKNavigationAction) -> URL? {
+        guard action.navigationType == .linkActivated,
+              let url = action.request.url,
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
+    private func openBrowserLink(_ url: URL) {
+        if backgroundSmoke {
+            if let data = try? JSONSerialization.data(withJSONObject: url.absoluteString, options: .fragmentsAllowed),
+               let json = String(data: data, encoding: .utf8) {
+                webView?.evaluateJavaScript("window.externalLinksForSmoke?.(\(json))", completionHandler: nil)
+            }
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.targetFrame == nil {
+            decisionHandler(.allow)
+        } else if let url = browserLink(action) {
+            openBrowserLink(url)
+            decisionHandler(.cancel)
+        } else {
+            decisionHandler(action.request.url?.isFileURL == true && action.request.url?.path == clientPage.path ? .allow : .cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = browserLink(action) { openBrowserLink(url) }
+        return nil
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -290,34 +452,58 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             // Reconnect only the client so snapshots and pending interactions reach the mounted page.
             if let host { hostDisconnected(host) }
             if installedHost != nil { startHost() }
-        case "restart":
-            guard host == nil, let installedHost else { return }
-            do {
-                try startBackgroundHost(installedHost)
-                startHost()
-            } catch {
-                permission = "Background Host failed: \(error.localizedDescription)"
-                updatePage()
+        case "rememberClientView":
+            guard message.frameInfo.isMainFrame, !backgroundSmoke else { return }
+            var state: [String: Any] = [:]
+            if let threadId = body["threadId"] as? String, UUID(uuidString: threadId) != nil {
+                state["threadId"] = threadId
             }
+            if let width = body["navigatorWidth"] as? Double, (220...16_384).contains(width) {
+                state["navigatorWidth"] = width
+            }
+            UserDefaults.standard.set(state, forKey: "MischiefClientView")
+        case "restart":
+            restartHost()
         case "notify", "refresh":
             send(["type": "command", "action": action])
         case "addWorkspace":
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = false
-            panel.canChooseDirectories = true
-            panel.begin { response in
-                if response == .OK, let path = panel.url?.path {
-                    self.send(["type": "command", "action": "addWorkspace", "path": path])
-                }
-            }
+            addWorkspace()
         case "deactivateWorkspace":
             guard let path = body["path"] as? String, library?.workspaces?.contains(where: { $0.path == path }) == true else { return }
             send(["type": "command", "action": action, "path": path])
-        case "threadCreate":
+        case "workspaceContext":
+            guard hostFeatures.contains("workspaceContext") else { unsupportedHostAction(body); return }
+            guard let path = body["path"] as? String,
+                  library?.workspaces?.contains(where: { $0.path == path }) == true else { return }
+            send(body)
+        case "projectPreview", "projectSave", "projectBranches", "projectIssueRepository", "projectIssues", "projectCreate":
+            guard hostFeatures.contains("projects") else { unsupportedHostAction(body); return }
+            guard let project = body["project"] as? String,
+                  library?.workspaces?.contains(where: { $0.projectRoot == project }) == true else { return }
+            send(body)
+        case "agentStatus":
+            send(body)
+        case "workspaceStatus":
+            guard hostFeatures.contains("projects") else { unsupportedHostAction(body); return }
+            send(body)
+        case "agentInstall":
+            guard let agentId = body["agentId"] as? String,
+                  ["magpi-acp", "claude-agent-acp", "codex-acp"].contains(agentId) else { return }
+            send(body)
+        case "threadCreate", "agentHistory", "threadAdopt":
             guard let workspace = body["cwd"] as? String,
                   library?.workspaces?.contains(where: { $0.path == workspace }) == true,
                   let agentId = body["agentId"] as? String,
                   ["magpi-acp", "claude-agent-acp", "codex-acp"].contains(agentId) else { return }
+            if action == "threadAdopt" {
+                guard let threadId = body["threadId"] as? String, UUID(uuidString: threadId) != nil,
+                      let sessionId = body["sessionId"] as? String, !sessionId.isEmpty else { return }
+            }
+            send(body)
+        case "threadFork":
+            guard let threadId = body["threadId"] as? String, UUID(uuidString: threadId) != nil,
+                  let forkId = body["forkId"] as? String, UUID(uuidString: forkId) != nil,
+                  let messageId = body["messageId"] as? String, !messageId.isEmpty else { return }
             send(body)
         case "threadTranscript", "threadLoad", "threadPrompt", "threadCancel", "threadRetry", "threadRename", "threadRemove", "threadSetConfig", "acpRespondPermission", "acpRespondElicitation":
             guard let threadId = body["threadId"] as? String,
@@ -408,6 +594,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         connection.readabilityHandler = nil
         try? connection.close()
         host = nil
+        hostFeatures = []
         pid = nil
         badge = 0
         NSApp.dockTile.badgeLabel = nil
@@ -416,6 +603,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
 
     private func handle(_ message: HostMessage) {
         switch message.type {
+        case "hello":
+            hostFeatures = Set(message.features ?? [])
         case "state":
             guard host != nil, let pid = message.pid, pid > 0, let badge = message.badge, badge >= 0,
                   let view = message.view, ["home", "diagnostic"].contains(view) else { return }
@@ -449,6 +638,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             updatePage()
         default: break
         }
+    }
+
+    private func unsupportedHostAction(_ body: [String: Any]) {
+        guard let requestId = body["requestId"] as? String,
+              let data = try? JSONSerialization.data(withJSONObject: [
+                "type": "result",
+                "requestId": requestId,
+                "error": "Installed Host lacks this action. Update the Host when no turns are active."
+              ]) else { return }
+        forwardHostMessage(data)
     }
 
     private func send(_ message: [String: Any]) {
@@ -487,6 +686,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     }
 
     private func updatePage() {
+        attentionLabel.stringValue = "\(badge) NEED ATTENTION"
         guard let webView else { return }
         let state: [String: Any] = ["type": "state", "host": pid == nil ? "stopped" : "running", "pid": pid as Any? ?? NSNull(), "badge": badge, "view": view, "permission": permission]
         guard let data = try? JSONSerialization.data(withJSONObject: state), let json = String(data: data, encoding: .utf8) else { return }
@@ -519,7 +719,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
         let probe = """
             window.libraryReady === true &&
             getComputedStyle(document.body).fontFamily.includes('IBM Plex Sans') &&
-            getComputedStyle(document.querySelector('.count')).fontFamily.includes('Lilex') &&
+            getComputedStyle(document.querySelector('#workspace-header-trigger')).fontFamily.includes('Lilex') &&
             document.fonts.check('13px "IBM Plex Sans"') &&
             document.fonts.check('11px "Lilex"')
             """
