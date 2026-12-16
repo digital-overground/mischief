@@ -366,17 +366,40 @@ await waitFor(
   "Drag did not start"
 );
 const draggedWidth = Number(divider.getAttribute("aria-valuenow"));
-divider.dispatchEvent(
-  new PointerEvent("pointermove", {
-    bubbles: true,
-    clientX: split.getBoundingClientRect().left + draggedWidth + 48,
-    pointerId: 1,
-  })
+const splitLeft = split.getBoundingClientRect().left;
+/** @param {number} offset Drag distance from the initial divider. */
+const moveDivider = (offset) => {
+  divider.dispatchEvent(
+    new PointerEvent("pointermove", {
+      bubbles: true,
+      clientX: splitLeft + draggedWidth + offset,
+      pointerId: 1,
+    })
+  );
+};
+// Background smoke windows can suspend animation frames. Drive this one explicitly.
+const requestFrame = window.requestAnimationFrame;
+/** @type {FrameRequestCallback[]} */
+const resizeFrames = [];
+window.requestAnimationFrame = (frame) => resizeFrames.push(frame);
+try {
+  moveDivider(16);
+  moveDivider(32);
+  moveDivider(48);
+  check(
+    resizeFrames.length === 1 &&
+      Number(divider.getAttribute("aria-valuenow")) === draggedWidth,
+    "Pointer moves were not coalesced into one animation frame"
+  );
+  resizeFrames[0]?.(performance.now());
+} finally {
+  window.requestAnimationFrame = requestFrame;
+}
+check(
+  Number(divider.getAttribute("aria-valuenow")) === draggedWidth + 48,
+  "The animation frame did not use the latest drag position"
 );
-await waitFor(
-  () => Number(divider.getAttribute("aria-valuenow")) > draggedWidth,
-  "Dragging did not resize the navigator"
-);
+moveDivider(64);
 divider.dispatchEvent(
   new PointerEvent("pointerup", { bubbles: true, pointerId: 1 })
 );
@@ -390,9 +413,10 @@ check(
   typeof viewAfterResize === "object" &&
     viewAfterResize !== null &&
     "navigatorWidth" in viewAfterResize &&
+    viewAfterResize.navigatorWidth === draggedWidth + 64 &&
     viewAfterResize.navigatorWidth ===
       Number(divider.getAttribute("aria-valuenow")),
-  "Sidebar width is not saved for reload"
+  "The last drag position was not applied and saved on release"
 );
 const workspaceTitle = document.querySelector("#workspace-title");
 const attentionStatus = document.querySelector(
