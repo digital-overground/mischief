@@ -616,7 +616,10 @@ describe("React webview", () => {
               ],
               ungrouped: [],
             }),
-            threads: { threads: [], workspace: "/workspace" },
+            threads: {
+              threads: [threadSummary("thread", "Thread", "/workspace")],
+              workspace: "/workspace",
+            },
             type: "state",
           },
         })
@@ -1676,7 +1679,7 @@ describe("React webview", () => {
       ].map((row) => row.textContent),
     }).toStrictEqual({
       children: 4,
-      expandableRows: 1,
+      expandableRows: 0,
       main: "Zulu",
       rows: ["Alpha", "Bravo", "Charlie", "Zulu"],
     });

@@ -585,7 +585,8 @@ select:disabled {
 .workspace-node.closing .workspace-threads {
   display: none;
 }
-.workspace-row.closing .workspace-open:disabled {
+.workspace-row .workspace-open:disabled {
+  cursor: default;
   opacity: 1;
 }
 .row-open {

@@ -337,11 +337,15 @@ const WorkspaceNode = ({
     dispatch({ path: workspace.path, type: "closeWorkspace" });
     onNavigate?.();
   };
+  const canToggle = workspace.current && !flyout && threads.length > 0;
+  const emptyActiveWorkspace = workspace.current && !flyout && !canToggle;
   let workspaceAction = `Open ${workspace.name} Window`;
   if (flyout) {
     workspaceAction = `Open ${workspace.name} in Mischief`;
-  } else if (workspace.current) {
+  } else if (canToggle) {
     workspaceAction = `${expanded ? "Collapse" : "Expand"} ${workspace.name}`;
+  } else if (emptyActiveWorkspace) {
+    workspaceAction = workspace.name;
   }
   return (
     <div
@@ -351,7 +355,7 @@ const WorkspaceNode = ({
     >
       <div
         aria-busy={closing}
-        className={`row workspace-row${workspace.current && !expanded ? " selected" : ""}${closing ? " closing" : ""}`}
+        className={`row workspace-row${canToggle && !expanded ? " selected" : ""}${closing ? " closing" : ""}`}
         onContextMenu={(event) => {
           if (workspace.current && !closing) {
             event.preventDefault();
@@ -359,7 +363,7 @@ const WorkspaceNode = ({
           }
         }}
       >
-        {workspace.current && !flyout ? (
+        {canToggle ? (
           <button
             className="workspace-disclosure workspace-toggle"
             type="button"
@@ -380,7 +384,7 @@ const WorkspaceNode = ({
         <button
           className="row-open workspace-open"
           type="button"
-          disabled={closing}
+          disabled={closing || emptyActiveWorkspace}
           title={workspaceAction}
           aria-label={workspaceAction}
           onClick={() => {
@@ -468,7 +472,7 @@ const WorkspaceNode = ({
           workspacePath={workspace.path}
         />
       ) : null}
-      {expanded ? (
+      {expanded && threads.length > 0 ? (
         <div className="workspace-threads">
           {threads.map((thread) => (
             <div
