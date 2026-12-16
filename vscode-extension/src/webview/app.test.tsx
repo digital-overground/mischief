@@ -13,11 +13,13 @@ import {
   CONTROLLED_TEXT_INSERTION_COMMAND,
   getNearestEditorFromDOMNode,
 } from "lexical";
+import MarkdownIt from "markdown-it";
 import { act } from "react";
 // @vitest-environment jsdom
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { installTranscriptHighlighting } from "../../../shared/webview/transcript/highlight";
 import type { AgentId } from "../agents/update";
 import { isDefined } from "../present";
 import { projectsFixture } from "../projects/projects-fixture";
@@ -188,6 +190,41 @@ describe("React webview", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  test("renders Mermaid transcript fences as images and keeps unsupported diagrams as code", async () => {
+    const unmount = await renderApp();
+    const state = threadState("diagram", []);
+    if (!state.threads.selected) {
+      throw new Error("Missing selected Thread");
+    }
+    const markdown = new MarkdownIt({ html: false });
+    await installTranscriptHighlighting(markdown);
+    const text =
+      "```mermaid\nflowchart TD\nA[Start] --> B[Done]\n```\n\n```mermaid\nnot a diagram\n```";
+    state.threads.selected.items = [
+      {
+        html: markdown.render(text),
+        id: "diagram-message",
+        kind: "assistant",
+        text,
+      },
+    ];
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data: state }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.dynamicImportSettled();
+    });
+    const diagram = document.querySelector<HTMLImageElement>(
+      'img[alt="Mermaid diagram"]'
+    );
+    expect(diagram?.src).toMatch(/^data:image\/svg\+xml,/u);
+    expect(document.querySelector("code.language-mermaid")?.textContent).toBe(
+      "not a diagram\n"
+    );
+    await unmount();
   });
 
   test("requests older Host pages when the Thread is scrolled to the top", async () => {

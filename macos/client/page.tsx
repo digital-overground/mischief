@@ -51,6 +51,7 @@ import type {
 } from "../../shared/webview/thread/types";
 import { UsageControl } from "../../shared/webview/thread/usage-control";
 import type { TranscriptAction } from "../../shared/webview/transcript/actions";
+import { installTranscriptHighlighting } from "../../shared/webview/transcript/highlight";
 import type { RenderedTranscriptItem } from "../../shared/webview/transcript/types";
 import { ProjectWorkflows } from "./projects";
 import type { ProjectAction } from "./projects";
@@ -2118,4 +2119,7 @@ const root = document.querySelector("#root");
 if (root === null) {
   throw new Error("Mischief page is missing its root element");
 }
-createRoot(root).render(<App />);
+const mount = (): void => {
+  createRoot(root).render(<App />);
+};
+void installTranscriptHighlighting(markdown).then(mount, mount);

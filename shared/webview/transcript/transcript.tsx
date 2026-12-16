@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { Icon } from "../../icons/icon";
@@ -64,6 +64,41 @@ const PlainBody = ({
   );
 };
 
+const renderMermaidBlocks = async (blocks: NodeListOf<HTMLElement>) => {
+  try {
+    const { renderMermaidSVG } = await import("beautiful-mermaid");
+    for (const code of blocks) {
+      const source = code.textContent ?? "";
+      const pre = code.parentElement;
+      // shortcut: bound synchronous layout work; move large diagrams off-thread if needed.
+      if (!code.isConnected || pre === null || source.length > 8000) {
+        continue;
+      }
+      try {
+        const image = document.createElement("img");
+        image.addEventListener(
+          "error",
+          () => {
+            image.replaceWith(pre);
+          },
+          { once: true }
+        );
+        image.alt = "Mermaid diagram";
+        image.className = "transcript-diagram";
+        const { backgroundColor: bg, color: fg } = getComputedStyle(pre);
+        const svg = renderMermaidSVG(source, { bg, fg });
+        // An image keeps generated SVG markup out of the webview document.
+        image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+        pre.replaceWith(image);
+      } catch {
+        // Unsupported or incomplete diagrams stay visible as source.
+      }
+    }
+  } catch {
+    // Keep the source usable if the renderer cannot load.
+  }
+};
+
 const MarkdownBody = ({
   className = "body markdown",
   item,
@@ -72,10 +107,29 @@ const MarkdownBody = ({
   item: RenderedTranscriptItem;
 }): React.JSX.Element => {
   const dispatch = useTranscriptAction();
-  return isNonEmpty(item.html) ? (
+  const body = useRef<HTMLDivElement>(null);
+  const { html } = item;
+  useEffect(() => {
+    const blocks = body.current?.querySelectorAll<HTMLElement>(
+      "pre > code.language-mermaid"
+    );
+    // Avoid laying out every intermediate chunk of a streaming diagram.
+    const timer =
+      blocks !== undefined && blocks.length > 0
+        ? window.setTimeout(() => {
+            // oxlint-disable-next-line no-void -- Rendering handles errors locally and must not block the timer callback.
+            void renderMermaidBlocks(blocks);
+          }, 250)
+        : undefined;
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [html]);
+  return isNonEmpty(html) ? (
     <div
       className={className}
-      dangerouslySetInnerHTML={{ __html: linkFileReferences(item.html) }}
+      dangerouslySetInnerHTML={{ __html: linkFileReferences(html) }}
+      ref={body}
       onClick={(event) => {
         if (!(event.target instanceof Element)) {
           return;

@@ -1711,6 +1711,13 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.transcript-diagram {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.75em 0;
+  border-radius: 4px;
+}
 .markdown pre code {
   padding: 0;
   background: transparent;
@@ -1719,10 +1726,13 @@ pre {
 .markdown .shiki span {
   color: var(--shiki-light);
 }
-body.vscode-dark .markdown .shiki,
-body.vscode-dark .markdown .shiki span,
-body.vscode-high-contrast .markdown .shiki,
-body.vscode-high-contrast .markdown .shiki span {
+body:is(.vscode-dark, .vscode-high-contrast, [data-color-scheme="dark"])
+  .markdown
+  .shiki,
+body:is(.vscode-dark, .vscode-high-contrast, [data-color-scheme="dark"])
+  .markdown
+  .shiki
+  span {
   color: var(--shiki-dark);
 }
 .markdown .shiki {
