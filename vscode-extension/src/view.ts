@@ -8,7 +8,12 @@ import * as vscode from "vscode";
 import type { AppSettings } from "../../shared/app-settings";
 import type { HostConnectionStatus } from "../../shared/host/host-client";
 import type { ProfileDatabase } from "../../shared/profile/profile-database";
-import { copyIgnoredWorkspaceFiles } from "../../shared/projects/git";
+import {
+  matchesSetupHashes,
+  projectSetupInputs,
+  workspaceBranchName,
+} from "../../shared/projects/workspace-creation";
+import type { ProjectSetupChoice } from "../../shared/projects/workspace-creation";
 import { issueKickoffPrompt } from "../../shared/projects/workspace-kickoff";
 import type { WorkspaceIssue } from "../../shared/projects/workspace-kickoff";
 import { resolveAppearance } from "../../shared/theme/appearance";
@@ -22,16 +27,8 @@ import type { AgentService, AgentStatus } from "./agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "./agents/update";
 import type { AgentId } from "./agents/update";
 import { isDefined, isNonEmpty, isNonZero, isRecord } from "./present";
-import { normalizeWorkspaceName } from "./projects/projects";
 import type { Projects, ProjectsSnapshot } from "./projects/projects";
-import {
-  matchesSetupHashes,
-  previewProjectSetup,
-  projectSetupInputs,
-  saveProjectSetup,
-  verifyProjectSetup,
-} from "./projects/setup";
-import type { ProjectSetupChoice } from "./projects/setup";
+import { previewProjectSetup, saveProjectSetup } from "./projects/setup";
 import { setTodoExtensionEnabled, todoExtensionEnabled } from "./setup";
 import type { AgentTreeNavigationOptions } from "./threads/acp/models";
 import type { PromptImage } from "./threads/model";
@@ -430,7 +427,7 @@ export class MischiefView implements vscode.WebviewViewProvider {
       choice = await this.showProjectSetup(
         projectRoot,
         true,
-        normalizeWorkspaceName(name)
+        workspaceBranchName(name)
       );
     } catch (error) {
       void vscode.window.showErrorMessage(
@@ -441,23 +438,14 @@ export class MischiefView implements vscode.WebviewViewProvider {
     if (choice === undefined) {
       return;
     }
-    const workspace = await this.projects.createWorkspace(
+    const { path: workspace, warnings } = await this.projects.createWorkspace(
       projectRoot,
       name,
+      choice,
       sourceRef
     );
-    try {
-      if (choice.selected.length > 0) {
-        await copyIgnoredWorkspaceFiles(
-          projectRoot,
-          workspace,
-          choice.selected
-        );
-      }
-    } catch (error) {
-      void vscode.window.showWarningMessage(
-        `Mischief created the Workspace but could not copy ignored items: ${error instanceof Error ? error.message : String(error)}`
-      );
+    for (const warning of warnings) {
+      void vscode.window.showWarningMessage(warning);
     }
     if (this.projectColorsEnabled()) {
       try {
@@ -928,10 +916,9 @@ export class MischiefView implements vscode.WebviewViewProvider {
         hashes: pending.hashes,
         selected,
       };
-      await (pending.creating ? verifyProjectSetup : saveProjectSetup)(
-        pending.project,
-        choice
-      );
+      if (!pending.creating) {
+        await saveProjectSetup(pending.project, choice);
+      }
       pending.resolve(choice);
     } catch (error) {
       pending.resolve();
@@ -1095,13 +1082,9 @@ export class MischiefView implements vscode.WebviewViewProvider {
     ) {
       throw new Error("Invalid Workspace review");
     }
-    const name = normalizeWorkspaceName(data.name);
-    if (!isNonEmpty(name) || /[/\\]/u.test(name)) {
-      throw new Error("Enter a Workspace name without slashes");
-    }
     await this.createWorkspace(
       project,
-      name,
+      data.name,
       data.sourceRef,
       data.issue && issueKickoffPrompt(data.issue)
     );

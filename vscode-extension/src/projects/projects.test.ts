@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rm,
   symlink,
@@ -19,6 +20,7 @@ import {
   copyIgnoredWorkspaceFiles,
   ignoredWorkspaceFiles,
 } from "../../../shared/projects/git";
+import { projectSetupInputs } from "../../../shared/projects/workspace-creation";
 import { isNonEmpty } from "../present";
 import { issueWorkspaceName, locateWorkspace, Projects } from "./projects";
 
@@ -603,17 +605,30 @@ describe("projects module", () => {
     await git(parent, "init", "--initial-branch=main", root);
     await git(root, "config", "user.email", "mischief@example.test");
     await git(root, "config", "user.name", "Mischief Test");
-    await git(root, "commit", "--allow-empty", "--message=initial");
+    await writeFile(path.join(root, ".gitignore"), ".env\ncache.note\n");
+    await git(root, "add", ".gitignore");
+    await git(root, "commit", "--message=initial");
+    await writeFile(path.join(root, ".env"), "LOCAL_ONLY=1");
+    await writeFile(path.join(root, "cache.note"), "Not selected");
     const projects = await createProjects();
     await projects.add(root);
+    const { hashes } = await projectSetupInputs(root);
+    const choice = { command: "", hashes, selected: [".env"] };
 
-    await expect(projects.createWorkspace(root, "../escape")).rejects.toThrow(
-      "without slashes"
-    );
-    await expect(projects.createWorkspace(root, "..")).rejects.toThrow(
+    await expect(
+      projects.createWorkspace(root, "../escape", choice)
+    ).rejects.toThrow("without slashes");
+    await expect(projects.createWorkspace(root, "..", choice)).rejects.toThrow(
       "not a valid Git branch"
     );
-    const workspace = await projects.createWorkspace(root, "My New Thing");
+    await expect(
+      projects.createWorkspace(root, "My New Thing", { ...choice, hashes: {} })
+    ).rejects.toThrow("inputs changed");
+    const { path: workspace, warnings } = await projects.createWorkspace(
+      root,
+      "My New Thing",
+      choice
+    );
     const expected = await realpath(
       path.join(parent, "worktrees", "mischief-my-new-thing")
     );
@@ -624,20 +639,28 @@ describe("projects module", () => {
       "--show-current",
     ]);
 
-    expect({ branch: branch.trim(), workspace }).toStrictEqual({
+    const snapshot = await projects.refresh();
+    const files = await readdir(workspace);
+    expect({
+      branch: branch.trim(),
+      copied: await readFile(path.join(workspace, ".env"), "utf-8"),
+      listedBranch: snapshot.navigation.workspaces.find(
+        (entry) => entry.path === expected
+      )?.branch,
+      unselectedCopied: files.includes("cache.note"),
+      warnings,
+      workspace,
+    }).toStrictEqual({
       branch: "my-new-thing",
+      copied: "LOCAL_ONLY=1",
+      listedBranch: "my-new-thing",
+      unselectedCopied: false,
+      warnings: [],
       workspace: expected,
     });
     await expect(
-      projects.createWorkspace(root, "My New Thing")
+      projects.createWorkspace(root, "My New Thing", choice)
     ).rejects.toThrow(/already exists|already checked out/u);
-    const snapshot = await projects.refresh();
-    expect(snapshot.navigation.workspaces).toContainEqual(
-      expect.objectContaining({
-        branch: "my-new-thing",
-        path: expected,
-      })
-    );
   });
 
   test("imports missing previous Workspaces without replacing database records", async () => {
@@ -735,9 +758,15 @@ describe("projects module", () => {
     const projects = await createProjects();
     await projects.add(root);
 
-    const workspace = await projects.createWorkspace(
+    const { hashes } = await projectSetupInputs(root);
+    const choice = { command: "", hashes, selected: [] };
+    await expect(
+      projects.createWorkspace(root, "From Selected", choice, "missing")
+    ).rejects.toThrow("no longer available");
+    const { path: workspace } = await projects.createWorkspace(
       root,
       "From Selected",
+      choice,
       "selected"
     );
 

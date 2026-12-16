@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { describe, expect, test } from "vitest";
 
-import { projectSetupInputs } from "./setup";
+import { projectSetupInputs } from "../../../shared/projects/workspace-creation";
 
 describe("Project setup inputs", () => {
   test("suggests installs only for present lockfiles and detects changes to setup inputs", async () => {

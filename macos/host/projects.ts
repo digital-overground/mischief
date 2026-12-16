@@ -5,19 +5,15 @@ import { promisify } from "node:util";
 
 import { ProfileFiles } from "../../shared/profile/profile-files.js";
 import {
-  copyIgnoredWorkspaceFiles,
-  createGitWorkspace,
   getGitHubIssueRepository,
   normalizeGitHubRepository,
   setGitHubIssueRepository,
-  sourceBranches,
 } from "../../shared/projects/git.js";
+import { createProjectWorkspace } from "../../shared/projects/workspace-creation.js";
+import type { ProjectSetupChoice } from "../../shared/projects/workspace-creation.js";
 import { discoverWorkspaceInventory } from "../../shared/projects/workspace-inventory.js";
-import { normalizeWorkspaceName } from "../../shared/projects/workspace-kickoff.js";
 import { listOpenGitHubIssues } from "../../vscode-extension/src/projects/github.js";
 import { listOpenLinearIssues } from "../../vscode-extension/src/projects/linear.js";
-import { verifyProjectSetup } from "../../vscode-extension/src/projects/setup.js";
-import type { ProjectSetupChoice } from "../../vscode-extension/src/projects/setup.js";
 import { activateWorkspace, directory, snapshot } from "./library.js";
 
 export {
@@ -97,26 +93,12 @@ export const projectCreate = async (
   choice: ProjectSetupChoice,
   profile?: string
 ): Promise<{ path: string; warnings: string[] }> => {
-  const branch = normalizeWorkspaceName(name);
-  if (branch.length === 0 || branch.length > 128 || /[/\\]/u.test(branch)) {
-    throw new Error("Enter a Workspace name without slashes");
-  }
-  if (sourceRef !== undefined) {
-    const sources = await sourceBranches(root);
-    if (!sources.some((source) => source.name === sourceRef)) {
-      throw new Error("Source branch is no longer available");
-    }
-  }
-  await verifyProjectSetup(root, choice);
-  const workspace = await createGitWorkspace(root, branch, sourceRef);
-  const warnings: string[] = [];
-  try {
-    if (choice.selected.length > 0) {
-      await copyIgnoredWorkspaceFiles(root, workspace, choice.selected);
-    }
-  } catch (error) {
-    warnings.push(`Could not copy ignored items: ${String(error)}`);
-  }
+  const { path: workspace, warnings } = await createProjectWorkspace(
+    root,
+    name,
+    choice,
+    sourceRef
+  );
   await activateWorkspace(workspace, profile);
   if (choice.command.trim().length > 0) {
     try {
