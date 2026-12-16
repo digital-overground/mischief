@@ -29,6 +29,19 @@
   stroke-linejoin: round;
 }
 :root {
+  color-scheme: dark;
+  --mischief-ui-font:
+    "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
+    sans-serif;
+  --mischief-mono-font:
+    "Lilex", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+}
+:root[data-color-scheme="light"] {
+  color-scheme: light;
+}
+:root,
+[data-palette="tokyo-night-storm"] {
   /* HumanLayer Tokyo Night Storm, shared by the extension and macOS companion. */
   --hl-bg: #24283b;
   --hl-bg-alt: #1f2335;
@@ -45,10 +58,183 @@
   --hl-cyan: #7dcfff;
   --hl-selection: #6f7bb640;
   --hl-shadow: rgb(0 0 0 / 40%);
-  --mischief-ui-font:
-    "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
-    sans-serif;
-  --mischief-mono-font:
-    "Lilex", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas,
-    "Liberation Mono", "Courier New", monospace;
+}
+[data-palette="daylight"] {
+  --hl-bg: #f7faff;
+  --hl-bg-alt: #edf2fa;
+  --hl-fg: #202d43;
+  --hl-fg-dim: #4f5e75;
+  --hl-accent: #2357a1;
+  --hl-accent-dim: #d5e3f8;
+  --hl-accent-alt: #693e95;
+  --hl-border: #a3b1c8;
+  --hl-hover: #e1e9f6;
+  --hl-success: #23603f;
+  --hl-warning: #7b4b13;
+  --hl-error: #a02c42;
+  --hl-cyan: #125d6b;
+  --hl-selection: #c9dcf9;
+  --hl-shadow: rgb(32 45 67 / 24%);
+}
+[data-palette="sandstone"] {
+  --hl-bg: #fff9ef;
+  --hl-bg-alt: #f4ecde;
+  --hl-fg: #392c24;
+  --hl-fg-dim: #625247;
+  --hl-accent: #8b412b;
+  --hl-accent-dim: #f0dacf;
+  --hl-accent-alt: #71467b;
+  --hl-border: #b4a18f;
+  --hl-hover: #ede1d2;
+  --hl-success: #35613d;
+  --hl-warning: #7b4b13;
+  --hl-error: #972a3a;
+  --hl-cyan: #1f6062;
+  --hl-selection: #ebcdbb;
+  --hl-shadow: rgb(57 44 36 / 24%);
+}
+[data-palette="dusk"] {
+  /* Rex 1.0.0 Whitby Bay, mapped to Mischief's UI roles. */
+  --hl-bg: #272a38;
+  --hl-bg-alt: #2f323f;
+  --hl-fg: #f7f7ee;
+  --hl-fg-dim: #a4a6a7;
+  --hl-accent: #b696f7;
+  --hl-accent-dim: #3b3a53;
+  --hl-accent-alt: #d0b0fb;
+  --hl-border: #474a56;
+  --hl-hover: rgb(247 247 238 / 2.7%);
+  --hl-success: #4df08a;
+  --hl-warning: #f5f28a;
+  --hl-error: #ff8177;
+  --hl-cyan: #90ecf6;
+  --hl-selection: #b696f7;
+  --hl-on-accent: #272a38;
+  --hl-shadow: rgb(0 0 0 / 40%);
+}
+/* Additional Rex 1.0.0 palettes, mapped to Mischief's UI roles. */
+[data-palette="abyssal-trench"] {
+  --hl-bg: #06101a;
+  --hl-bg-alt: #0d1720;
+  --hl-fg: #b8cdd9;
+  --hl-fg-dim: #768894;
+  --hl-accent: #4fe3c1;
+  --hl-accent-dim: #102c31;
+  --hl-accent-alt: #9179c9;
+  --hl-border: #25323d;
+  --hl-hover: rgb(184 205 217 / 0.048);
+  --hl-success: #52c79a;
+  --hl-warning: #d4b25e;
+  --hl-error: #e26a6a;
+  --hl-cyan: #3fbdc9;
+  --hl-selection: #4fe3c1;
+  --hl-on-accent: #06101a;
+  --hl-shadow: rgb(0 0 0 / 40%);
+}
+[data-palette="cathode-amber"] {
+  --hl-bg: #140f08;
+  --hl-bg-alt: #1a160f;
+  --hl-fg: #f0c88a;
+  --hl-fg-dim: #9d8259;
+  --hl-accent: #ffb642;
+  --hl-accent-dim: #332512;
+  --hl-accent-alt: #cf8a62;
+  --hl-border: #3a2f1e;
+  --hl-hover: rgb(240 200 138 / 0.047);
+  --hl-success: #b8a83f;
+  --hl-warning: #ffb642;
+  --hl-error: #e8763f;
+  --hl-cyan: #d4a852;
+  --hl-selection: #ffb642;
+  --hl-on-accent: #140f08;
+  --hl-shadow: rgb(0 0 0 / 40%);
+}
+[data-palette="nocturne-rose"] {
+  --hl-bg: #191216;
+  --hl-bg-alt: #20191d;
+  --hl-fg: #e2cdd6;
+  --hl-fg-dim: #96868d;
+  --hl-accent: #f27fa5;
+  --hl-accent-dim: #36222a;
+  --hl-accent-alt: #cd85c0;
+  --hl-border: #3b3237;
+  --hl-hover: rgb(226 205 214 / 0.042);
+  --hl-success: #8cba92;
+  --hl-warning: #dfae79;
+  --hl-error: #ec6d8b;
+  --hl-cyan: #83b7b2;
+  --hl-selection: #f27fa5;
+  --hl-on-accent: #191216;
+  --hl-shadow: rgb(0 0 0 / 40%);
+}
+[data-palette="merino-light"] {
+  --hl-bg: #f6f7f9;
+  --hl-bg-alt: #eceef2;
+  --hl-fg: #1f2328;
+  --hl-fg-dim: #696d71;
+  --hl-accent: #0667d8;
+  --hl-accent-dim: #e6effc;
+  --hl-accent-alt: #8250df;
+  --hl-border: #e7e9eb;
+  --hl-hover: rgb(31 35 40 / 0.041);
+  --hl-success: #116329;
+  --hl-warning: #9d5c00;
+  --hl-error: #cf222e;
+  --hl-cyan: #1b7c83;
+  --hl-selection: #0969da;
+  --hl-on-accent: #ffffff;
+  --hl-shadow: rgb(0 0 0 / 24%);
+}
+[data-palette="glacier-mint"] {
+  --hl-bg: #f0f9f6;
+  --hl-bg-alt: #e7efec;
+  --hl-fg: #2f4640;
+  --hl-fg-dim: #5c706a;
+  --hl-accent: #007961;
+  --hl-accent-dim: #dfeee9;
+  --hl-accent-alt: #8858ab;
+  --hl-border: #e0eae7;
+  --hl-hover: rgb(47 70 64 / 0.049);
+  --hl-success: #28784c;
+  --hl-warning: #866700;
+  --hl-error: #b5483e;
+  --hl-cyan: #007961;
+  --hl-selection: #00856b;
+  --hl-on-accent: #ffffff;
+  --hl-shadow: rgb(0 0 0 / 24%);
+}
+[data-palette="lavender-postcard"] {
+  --hl-bg: #f7f4fb;
+  --hl-bg-alt: #edeaf0;
+  --hl-fg: #40374f;
+  --hl-fg-dim: #6f677c;
+  --hl-accent: #7758bb;
+  --hl-accent-dim: #ede9f7;
+  --hl-accent-alt: #8557b8;
+  --hl-border: #e8e5ed;
+  --hl-hover: rgb(64 55 79 / 0.047);
+  --hl-success: #367742;
+  --hl-warning: #886307;
+  --hl-error: #b3454d;
+  --hl-cyan: #3e8496;
+  --hl-selection: #7a5bbf;
+  --hl-on-accent: #ffffff;
+  --hl-shadow: rgb(0 0 0 / 24%);
+}
+:root[data-palette="vscode-contrast"] body {
+  --hl-bg: var(--vscode-sideBar-background);
+  --hl-bg-alt: var(--vscode-editorWidget-background);
+  --hl-fg: var(--vscode-foreground);
+  --hl-fg-dim: var(--vscode-descriptionForeground);
+  --hl-accent: var(--vscode-textLink-foreground);
+  --hl-accent-dim: var(--vscode-list-activeSelectionBackground);
+  --hl-accent-alt: var(--vscode-charts-purple);
+  --hl-border: var(--vscode-contrastBorder, var(--vscode-focusBorder));
+  --hl-hover: var(--vscode-list-hoverBackground);
+  --hl-success: var(--vscode-charts-green);
+  --hl-warning: var(--vscode-charts-yellow);
+  --hl-error: var(--vscode-errorForeground);
+  --hl-cyan: var(--vscode-charts-blue);
+  --hl-selection: var(--vscode-editor-selectionBackground);
+  --hl-shadow: var(--vscode-widget-shadow);
 }

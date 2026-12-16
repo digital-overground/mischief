@@ -6,6 +6,7 @@ import MarkdownIt from "markdown-it";
 import * as vscode from "vscode";
 
 import type { AppSettings } from "../../shared/app-settings";
+import { resolveAppearance } from "../../shared/theme/appearance";
 import { historyTime } from "../../shared/webview/thread/history-time";
 import { installTranscriptHighlighting } from "../../shared/webview/transcript/highlight";
 import { requestAgentInstall } from "./agents/install";
@@ -858,6 +859,16 @@ export class MischiefView implements vscode.WebviewViewProvider {
     this.render();
   }
 
+  appearanceChanged(): void {
+    const postMessage = this.view?.webview.postMessage.bind(this.view.webview);
+    void postMessage?.({
+      type: "appearance",
+      value: resolveAppearance(
+        vscode.workspace.getConfiguration("mischief").get("appearance")
+      ),
+    } satisfies HostToWebviewMessage);
+  }
+
   setAllExpanded(expanded: boolean): void {
     const postMessage = this.view?.webview.postMessage.bind(this.view.webview);
     void postMessage?.({
@@ -1052,6 +1063,9 @@ export class MischiefView implements vscode.WebviewViewProvider {
       if (data.type === "setTodoExtensionEnabled") {
         this.showSettings();
       }
+      if (data.type === "setAppearance") {
+        this.appearanceChanged();
+      }
       void vscode.window.showErrorMessage(
         `Mischief: ${error instanceof Error ? error.message : String(error)}`
       );
@@ -1064,6 +1078,17 @@ export class MischiefView implements vscode.WebviewViewProvider {
     if (data.type === "ready") {
       this.threads.markViewed();
       this.render();
+      this.appearanceChanged();
+      return true;
+    }
+    if (data.type === "setAppearance") {
+      await vscode.workspace
+        .getConfiguration("mischief")
+        .update(
+          "appearance",
+          resolveAppearance(data.value),
+          vscode.ConfigurationTarget.Global
+        );
       return true;
     }
     if (

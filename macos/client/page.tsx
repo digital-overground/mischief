@@ -25,6 +25,11 @@ import type { AgentStatus as ManagedAgentStatus } from "../../shared/agents/stat
 import type { AppSettings } from "../../shared/app-settings";
 import { isAppSettings } from "../../shared/app-settings";
 import { SvgIcon } from "../../shared/icons/icon";
+import {
+  defaultAppearance,
+  resolveAppearance,
+} from "../../shared/theme/appearance";
+import { useAppearance } from "../../shared/webview/appearance";
 import { ConfigControl } from "../../shared/webview/config-control";
 import { SettingsPanel } from "../../shared/webview/settings";
 import type { SettingsAction } from "../../shared/webview/settings";
@@ -587,6 +592,17 @@ const App = (): React.JSX.Element => {
   const [state, setState] = useState<State | null>(null);
   const hostReady = state?.host === "running";
   const settings = useRef<HTMLDialogElement>(null);
+  const diagnostics = useRef<HTMLDetailsElement>(null);
+  const [appearance, setAppearance] = useState(defaultAppearance);
+  const { contrast, palette, scheme } = useAppearance(appearance, "macos");
+  useLayoutEffect(() => {
+    send("appearanceChanged", {
+      background: getComputedStyle(document.documentElement)
+        .getPropertyValue("--hl-bg-alt")
+        .trim(),
+      mode: appearance.mode,
+    });
+  }, [appearance.mode, palette]);
   const [appSettings, setAppSettings] = useState<AppSettings>({});
   const [settingsAgents, setSettingsAgents] = useState<ManagedAgentStatus[]>(
     []
@@ -613,6 +629,9 @@ const App = (): React.JSX.Element => {
   const openSettings = (): void => {
     if (settings.current?.open === true) {
       settings.current.close();
+    }
+    if (diagnostics.current) {
+      diagnostics.current.open = false;
     }
     settings.current?.showModal();
     setSettingsError("");
@@ -775,7 +794,9 @@ const App = (): React.JSX.Element => {
     }
     // oxlint-disable-next-line complexity -- one protocol boundary narrows every Host event before updating UI state.
     window.receiveDiagnostic = (message: unknown) => {
-      if (isRecord(message) && message.type === "hello") {
+      if (isRecord(message) && message.type === "appearance") {
+        setAppearance(resolveAppearance(message.value));
+      } else if (isRecord(message) && message.type === "hello") {
         setProjectsSupported(
           Array.isArray(message.features) &&
             message.features.includes("projects")
@@ -2041,6 +2062,15 @@ const App = (): React.JSX.Element => {
       ) : null}
       <SettingsPanel
         agents={settingsAgents}
+        appearance={{
+          contrast,
+          onChange: (value) => {
+            setAppearance(value);
+            send("setAppearance", { value });
+          },
+          scheme,
+          value: appearance,
+        }}
         assignWorkspaceColors={appSettings.projectColors ?? true}
         defaultAgent={appSettings.defaultAgent ?? ""}
         dialogRef={settings}
@@ -2051,15 +2081,12 @@ const App = (): React.JSX.Element => {
         todoEnabled={appSettings.todoExtensionEnabled}
       >
         {settingsError.length > 0 ? (
-          <p className="settings-diagnostics" role="alert">
+          <p className="settings-error" role="alert">
             {settingsError}
           </p>
         ) : null}
-        <section
-          aria-labelledby="settings-diagnostics-title"
-          className="settings-diagnostics"
-        >
-          <h3 id="settings-diagnostics-title">Diagnostics</h3>
+        <details className="settings-diagnostics" ref={diagnostics}>
+          <summary>Diagnostics</summary>
           <dl>
             <dt>Host</dt>
             <dd>{state?.host ?? "connecting"}</dd>
@@ -2072,7 +2099,7 @@ const App = (): React.JSX.Element => {
             <dt>Notification permission</dt>
             <dd>{state?.permission ?? "checking"}</dd>
           </dl>
-        </section>
+        </details>
       </SettingsPanel>
       <div className="mac-status-bar">
         <button
