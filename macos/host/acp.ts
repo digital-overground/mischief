@@ -529,13 +529,16 @@ export class HostAcpConnection {
   private async agent() {
     if (!this.connection) {
       this.starting ??= this.start();
-      try {
-        await this.starting;
-      } catch (error) {
-        this.starting = undefined;
+    }
+    // The transport can exist before the Agent replies to initialize.
+    const { starting } = this;
+    try {
+      await starting;
+    } catch (error) {
+      if (this.starting === starting) {
         this.dispose();
-        throw error;
       }
+      throw error;
     }
     if (!this.connection) {
       throw new Error("Agent connection did not start");

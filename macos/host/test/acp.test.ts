@@ -327,6 +327,72 @@ describe("Host ACP connection", () => {
     }
   });
 
+  test("routes concurrent Threads in one Workspace through one initialized Agent", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-shared-agent-"));
+    roots.push(root);
+    const profile = path.join(root, "profile");
+    const agentRoot = path.join(profile, "agents/codex-acp");
+    const script = path.join(
+      agentRoot,
+      "versions/1.0.0/node_modules/@agentclientprotocol/codex-acp/dist/index.js"
+    );
+    await mkdir(path.dirname(script), { recursive: true });
+    await writeFile(
+      script,
+      String.raw`
+import readline from "node:readline";
+let ready = false;
+const sessions = new Set();
+const send = (id, response) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...response }) + "\n");
+setTimeout(() => process.exit(0), 5000).unref();
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") {
+    setTimeout(() => {
+      ready = true;
+      send(id, { result: { agentCapabilities: {}, protocolVersion: 1 } });
+    }, 50);
+  } else if (!ready) {
+    send(id, { error: { code: -32600, message: "Agent is not initialized" } });
+  } else if (method === "session/new") {
+    const sessionId = process.pid + "-" + (sessions.size + 1);
+    sessions.add(sessionId);
+    send(id, { result: { sessionId } });
+  } else if (method === "session/prompt") {
+    send(id, sessions.has(params.sessionId)
+      ? { result: { stopReason: "end_turn" } }
+      : { error: { code: -32602, message: "Session belongs to another process" } });
+  }
+});
+`
+    );
+    const manager = new HostAcpManager(profile, () => {});
+    const agent = "codex-acp";
+    try {
+      await expect(manager.create(agent, root)).rejects.toThrow("ENOENT");
+      await writeFile(
+        path.join(agentRoot, "active.json"),
+        JSON.stringify({ version: "1.0.0" })
+      );
+      const [first, second] = await Promise.all([
+        manager.create(agent, root),
+        manager.create(agent, root),
+      ]);
+      expect(first.sessionId).not.toBe(second.sessionId);
+      expect(first.sessionId.split("-")[0]).toBe(
+        second.sessionId.split("-")[0]
+      );
+      await expect(
+        Promise.all([
+          manager.prompt(agent, first.sessionId, "First", []),
+          manager.prompt(agent, second.sessionId, "Second", []),
+        ])
+      ).resolves.toStrictEqual(["completed", "completed"]);
+    } finally {
+      manager.dispose();
+    }
+  });
+
   test("keeps an unprompted MagPi session alive when another Thread starts", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "mischief-magpi-sessions-"));
     roots.push(root);
