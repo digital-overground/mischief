@@ -99,6 +99,59 @@ describe("Host Threads", () => {
     ).resolves.toBe("old record left untouched");
   });
 
+  test.each(["create", "retry", "failed create"] as const)(
+    "keeps a removed Thread deleted when session %s finishes late",
+    async (operation) => {
+      const root = await mkdtemp(path.join(tmpdir(), "mischief-host-remove-"));
+      roots.push(root);
+      const pending = deferred<ReturnType<typeof acpSession> | Error>();
+      const create = vi.fn<Parameters<typeof HostThreads.open>[1]["create"]>(
+        async () => {
+          const session = await pending.promise;
+          if (session instanceof Error) {
+            throw session;
+          }
+          return session;
+        }
+      );
+      const acp = {
+        cancel: async () => {
+          await Promise.resolve();
+        },
+        create,
+        load: create,
+        prompt: async () => await Promise.resolve("completed" as const),
+        release: vi.fn<(agentId: string, sessionId: string) => void>(),
+        setConfig: async () => {
+          await Promise.resolve();
+        },
+      };
+      const threads = await HostThreads.open(root, acp, () => {});
+      const id = "123e4567-e89b-4d3a-a456-426614174000";
+      if (operation === "retry") {
+        create.mockRejectedValueOnce(new Error("Agent unavailable"));
+        await threads.create("magpi-acp", "/workspace", id);
+      }
+      const result =
+        operation === "retry"
+          ? threads.retry(id)
+          : threads.create("magpi-acp", "/workspace", id);
+      await threads.remove(id);
+      pending.resolve(
+        operation === "failed create"
+          ? new Error("Agent unavailable")
+          : acpSession("late-session")
+      );
+      await expect(result).rejects.toThrow(`Unknown Thread: ${id}`);
+      expect(threads.snapshot()).toStrictEqual([]);
+      const restarted = await HostThreads.open(root, acp, () => {});
+      expect(restarted.snapshot()).toStrictEqual([]);
+      expect(acp.release.mock.calls).toStrictEqual(
+        operation === "failed create" ? [] : [["magpi-acp", "late-session"]]
+      );
+    }
+  );
+
   test("does not publish a Thread when SQLite cannot save it", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "mischief-host-write-"));
     roots.push(root);
