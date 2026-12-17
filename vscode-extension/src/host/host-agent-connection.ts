@@ -596,7 +596,7 @@ class HostAgentConnection implements AgentConnection {
       this.coordinator.transport.supports?.("hostTurnQueue") === false
     ) {
       throw new Error(
-        "Installed Host lacks Thread turn support. Update the Host when no turns are active."
+        "Installed Host lacks Thread turn support. Open the updated Mischief macOS app to update the Host after active Threads finish."
       );
     }
     if (this.threadId === undefined) {

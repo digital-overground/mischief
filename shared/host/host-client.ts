@@ -72,7 +72,7 @@ const authentication = (
 
 const startLaunchdHost = async (): Promise<void> => {
   if (process.platform !== "darwin") {
-    throw new Error("Mischief Host requires macOS");
+    throw new Error("Mischief requires the macOS app and its local Host");
   }
   if (process.env.MISCHIEF_DISABLE_BACKGROUND_HOST === "1") {
     return;
@@ -245,17 +245,19 @@ export class HostClient {
       this.options.socketPath ??
       path.join(homedir(), "Library/Application Support/Mischief/host.sock");
     const deadline = Date.now() + timeoutMs;
-    let lastError: unknown;
+    let startError: unknown;
     if (this.options.start || this.options.socketPath === undefined) {
       try {
         await (this.options.start ?? startLaunchdHost)();
       } catch (error) {
-        lastError = error;
+        startError = error;
       }
     }
+    let lastError = startError;
     while (!this.closed && Date.now() < deadline) {
       try {
         const socket = await openSocket(socketPath);
+        startError = undefined;
         if (this.closed) {
           socket.destroy();
           break;
@@ -267,7 +269,7 @@ export class HostClient {
         }
         throw new Error("Mischief Host disconnected during handshake");
       } catch (error) {
-        lastError = error;
+        lastError = startError ?? error;
         if (this.socket) {
           this.disconnected(this.socket, new Error(errorMessage(error)));
         }
