@@ -19,9 +19,13 @@ export const directory = path.join(
 
 export const activateWorkspace = async (
   folder: string,
-  root = directory
+  root = directory,
+  { exactPath = false } = {}
 ): Promise<void> => {
   const workspace = await locateWorkspace(folder);
+  if (exactPath && workspace.path !== folder) {
+    throw new Error("Workspace location changed since discovery");
+  }
   await new ProfileFiles(root, console.error).writeWorkspace({
     ...workspace,
     status: "active",

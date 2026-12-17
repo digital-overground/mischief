@@ -123,7 +123,8 @@ dialog.project-flow::backdrop {
 }
 #settings-dialog,
 #project-setup-dialog,
-#new-workspace-dialog {
+#new-workspace-dialog,
+.find-projects-dialog {
   width: min(360px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
   overflow: auto;
@@ -135,8 +136,79 @@ dialog.project-flow::backdrop {
   box-shadow: 0 4px 16px var(--vscode-widget-shadow);
 }
 #settings-dialog {
-  width: min(600px, calc(100vw - 24px));
+  width: min(720px, calc(100vw - 24px));
+  height: min(560px, calc(100vh - 24px));
+  overflow: hidden;
   font-size: 15px;
+}
+#settings-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.settings-layout {
+  display: grid;
+  grid-template-columns: clamp(88px, 23%, 152px) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.settings-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-y: auto;
+  padding: 8px 4px;
+  border-inline-end: 1px solid
+    var(--vscode-widget-border, var(--vscode-panel-border));
+  background: var(--vscode-sideBar-background);
+}
+.settings-tabs button {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+.settings-tabs button:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+.settings-tabs button[aria-selected="true"] {
+  color: var(--vscode-list-activeSelectionForeground);
+  background: var(--vscode-list-activeSelectionBackground);
+}
+.settings-tabs button:focus-visible,
+.settings-tab-panel:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+.settings-tab-panel {
+  min-width: 0;
+  overflow: auto;
+}
+.settings-error {
+  padding: 8px 12px;
+  margin: 0;
+  color: var(--vscode-errorForeground);
+}
+.settings-diagnostics {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 0;
+  padding: 12px;
+  font: 12px var(--mischief-mono-font);
+}
+.settings-diagnostics > div {
+  display: contents;
+}
+.settings-diagnostics dt {
+  color: var(--vscode-descriptionForeground);
+}
+.settings-diagnostics dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .appearance-settings {
   padding: 12px;
@@ -306,8 +378,59 @@ dialog.project-flow::backdrop {
 }
 #settings-dialog::backdrop,
 #project-setup-dialog::backdrop,
-#new-workspace-dialog::backdrop {
+#new-workspace-dialog::backdrop,
+.find-projects-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
+}
+.find-projects-dialog {
+  width: min(600px, calc(100vw - 24px));
+}
+.find-projects-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+.find-projects-dialog > header {
+  padding-inline: 12px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+.find-projects-content {
+  padding: 0 12px 12px;
+}
+.find-projects-content > section > h3 {
+  margin: 12px 0 4px;
+  color: var(--hl-fg-dim);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+.find-projects-content ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.find-projects-row {
+  gap: 8px;
+  box-sizing: border-box;
+  padding-inline: 8px;
+  cursor: pointer;
+}
+.find-projects-row input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--vscode-focusBorder);
+}
+.find-projects-row time {
+  flex: none;
+}
+.find-projects-failures {
+  color: var(--vscode-errorForeground);
+}
+.find-projects-actions {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.find-projects-actions > span {
+  margin-inline-end: auto;
 }
 .project-setup-group,
 .project-setup-section {
@@ -706,6 +829,15 @@ select:disabled {
   > .icon:not(.workspace-menu-trigger) {
   opacity: 1;
 }
+.workspace-node {
+  margin-block: 4px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.workspace-node .row {
+  border-radius: 4px;
+}
 .workspace-row {
   padding-left: 10px;
 }
@@ -719,17 +851,17 @@ select:disabled {
 .workspace-project {
   padding-inline-start: 8px;
 }
-.workspace-project h3 {
+.workspace-project-heading {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 8px 4px 4px;
-  font-size: 12px;
+  margin: 16px 4px 8px;
+  font-size: 15px;
   overflow-wrap: anywhere;
 }
-.workspace-project h3 svg {
-  width: 14px;
-  height: 14px;
+.workspace-project-heading svg {
+  width: 17px;
+  height: 17px;
   flex: none;
 }
 .workspace-primary {
@@ -827,18 +959,23 @@ select:disabled {
   background: transparent;
   cursor: pointer;
 }
+.workspace-row .row-open {
+  padding-block: 5px;
+}
 .workspace-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  column-gap: 6px;
+}
+.workspace-label .name {
+  font-weight: 600;
 }
 .workspace-branch {
-  max-width: 50%;
-  flex: none;
-  margin-left: 10px;
+  flex-basis: 100%;
+  max-width: 100%;
   overflow: hidden;
-  color: inherit;
-  opacity: 0.8;
-  font-family: var(--mischief-mono-font);
+  color: var(--hl-fg-dim);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1056,9 +1193,12 @@ select:disabled {
   flex: none;
   padding: 0;
 }
-#workspace-title {
+#workspace-title,
+.find-projects-dialog > header h2 {
   display: block;
   overflow: hidden;
+  margin: 0;
+  font: inherit;
   color: var(--vscode-textLink-foreground);
   text-align: center;
   text-overflow: ellipsis;

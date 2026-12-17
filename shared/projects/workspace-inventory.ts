@@ -6,30 +6,29 @@ import type {
   DatabaseWorkspace,
   WorkspaceLocation,
 } from "../profile/profile-files";
-import { discoverGitProject } from "./git";
+import { discoverGitProject, locateGitWorkspace } from "./git";
 import { projectHue } from "./project-color";
 import type { WorkspaceFact } from "./workspace-navigation";
 
+interface LocatedWorkspace extends WorkspaceLocation {
+  branch?: string;
+}
+
+export interface WorkspaceDiscoveryCandidate extends LocatedWorkspace {
+  lastUsedAt: number;
+  projectHue?: number;
+}
+
 export const locateWorkspace = async (
   folder: string
-): Promise<WorkspaceLocation> => {
+): Promise<LocatedWorkspace> => {
   const selected = await realpath(folder);
   const stats = await stat(selected);
   if (!stats.isDirectory()) {
     throw new Error("Workspace must be a folder");
   }
-  const project = await discoverGitProject(selected);
-  if (!project) {
-    return { path: selected };
-  }
-  const [workspace] = project.workspaces
-    .filter(
-      (candidate) =>
-        selected === candidate.path ||
-        selected.startsWith(`${candidate.path}${path.sep}`)
-    )
-    .toSorted((left, right) => right.path.length - left.path.length);
-  return { path: workspace?.path ?? selected, projectRoot: project.root };
+  // Locating a folder does not need git status (which can refresh the index).
+  return (await locateGitWorkspace(selected)) ?? { path: selected };
 };
 
 export const discoverWorkspaceInventory = async (

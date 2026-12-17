@@ -42,9 +42,9 @@ After a React or CSS change, run `pnpm --dir macos build:client` again and press
 
 ## App Settings
 
-Open **Mischief → Settings…**, press **⌘,**, or click the bottom-left gear. The Mac app and VS Code share the Default Agent, managed Agent controls, Pi Todo toggle, and Project colors setting. Project colors tint the Mac sidebar’s Project icons and are used when assigning colors to new VS Code Workspace windows; existing window colors are not overwritten. Diagnostics remain at the bottom of Mac Settings and are available during Host recovery.
+Open **Mischief → Settings…**, press **⌘,**, or click the bottom-left gear. The Mac app and VS Code share the Default Agent, managed Agent controls, Pi Todo toggle, and Project colors setting. Project colors tint the Mac sidebar’s Project icons and are used when assigning colors to new VS Code Workspace windows; existing window colors are not overwritten. Diagnostics have their own Settings tab and are available during Host recovery.
 
-The Host stores Default Agent and Project colors in its private profile. VS Code imports explicit legacy global values only when there is no shared value yet. Pi Todo still controls the shared Pi installation, including terminal Pi.
+The Host stores the configured Default Agent and Project colors in its private profile. When only one Agent is installed, Mischief uses it automatically without changing the saved preference. VS Code imports explicit legacy global values only when there is no shared value yet. Pi Todo still controls the shared Pi installation, including terminal Pi.
 
 ## Host notifications
 

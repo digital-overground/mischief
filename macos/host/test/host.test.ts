@@ -120,6 +120,18 @@ describe("signed macOS app", () => {
       );
       await mkdir(path.dirname(agentScript), { recursive: true });
       await chmod(profile, 0o700);
+      // The chooser smoke requires multiple installed Agents and an uninstalled Codex.
+      const claudeRoot = path.join(profile, "agents/claude-agent-acp");
+      const claudeEntry = path.join(
+        claudeRoot,
+        "versions/1.0.0/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+      );
+      await mkdir(path.dirname(claudeEntry), { recursive: true });
+      await writeFile(claudeEntry, "");
+      await writeFile(
+        path.join(claudeRoot, "active.json"),
+        JSON.stringify({ version: "1.0.0" })
+      );
       await writeFile(
         path.join(agentRoot, "active.json"),
         JSON.stringify({ version: "1.0.0" })
@@ -1062,6 +1074,112 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
       )
     );
   });
+
+  test(
+    "Settings scans Pi history and adds only the confirmed Workspace",
+    { timeout: 30_000 },
+    async () => {
+      const root = await realpath(await mkdtemp("/tmp/mischief-history-ui-"));
+      const { env, service } = backgroundHostEnvironment(root);
+      const sessions = path.join(root, "sessions");
+      const chosen = path.join(root, "chosen");
+      const unchecked = path.join(root, "unchecked");
+      const hostProfile = path.join(root, "host-profile");
+      const smoke = path.join(root, "discovery-smoke.js");
+      try {
+        const magpiRoot = path.join(hostProfile, "agents/magpi-acp");
+        const magpiEntry = path.join(
+          magpiRoot,
+          "versions/1.0.0/node_modules/magpi-acp/dist/index.js"
+        );
+        await Promise.all([
+          mkdir(sessions),
+          mkdir(chosen),
+          mkdir(unchecked),
+          mkdir(path.dirname(magpiEntry), { recursive: true }),
+        ]);
+        await chmod(hostProfile, 0o700);
+        await writeFile(magpiEntry, "");
+        await writeFile(
+          path.join(magpiRoot, "active.json"),
+          JSON.stringify({ version: "1.0.0" })
+        );
+        await Promise.all(
+          [chosen, unchecked].map(async (cwd) => {
+            await writeFile(
+              path.join(sessions, `${path.basename(cwd)}.jsonl`),
+              `${JSON.stringify({ cwd, type: "session" })}\n`
+            );
+          })
+        );
+        await writeFile(
+          smoke,
+          `
+const wait = async (read) => {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const value = read();
+    if (value) return value;
+    await new Promise(resolve => setTimeout(resolve, 75));
+  }
+  throw new Error('Timed out waiting for discovery UI');
+};
+await wait(() => typeof window.openMischiefSettings === 'function' && document.querySelector('#workspace-header button[aria-label="Refresh"]:enabled'));
+window.openMischiefSettings();
+const tabs = [...document.querySelectorAll('#settings-dialog [role="tab"]')];
+if (tabs.map(tab => tab.textContent).join(',') !== 'Appearance,Projects,Agents,Diagnostics') throw new Error('Missing Settings tabs');
+tabs[3].click();
+await wait(() => document.querySelector('#settings-panel-Diagnostics:not([hidden]) .settings-diagnostics'));
+tabs[2].click();
+await wait(() => document.querySelector('#settings-panel-Agents #default-agent')?.textContent === 'MagPiOnly installed Agent');
+tabs[1].click();
+const launch = await wait(() => document.querySelector('#settings-panel-Projects:not([hidden]) button[aria-describedby="workspace-discovery-description"]:enabled'));
+launch.click();
+const picker = await wait(() => document.querySelector('.find-projects-dialog[open]'));
+const boxes = [...picker.querySelectorAll('input[type="checkbox"]')];
+if (boxes.length !== 2 || boxes.some(box => box.checked)) throw new Error('Expected two unchecked sample folders');
+const chosen = boxes.find(box => box.getAttribute('aria-label') === ${JSON.stringify(`Select ${chosen}`)});
+if (!chosen) throw new Error('Missing chosen folder');
+chosen.click();
+const add = [...picker.querySelectorAll('button')].find(button => button.textContent === 'Add selected');
+add.click();
+await wait(() => !document.querySelector('.find-projects-dialog[open]'));
+await wait(() => [...document.querySelectorAll('#navigator-list .workspace-label')].some(label => label.title === ${JSON.stringify(chosen)}));
+`
+        );
+        const child = spawn(app, ["--smoke-thread"], {
+          env: {
+            ...env,
+            MISCHIEF_HOST_PROFILE: hostProfile,
+            MISCHIEF_THREAD_SMOKE_SCRIPT: smoke,
+            PI_CODING_AGENT_DIR: root,
+            PI_CODING_AGENT_SESSION_DIR: sessions,
+          },
+          stdio: ["ignore", "ignore", "inherit"],
+        });
+        try {
+          assert.equal(await waitForExit(child), 0);
+        } finally {
+          child.kill();
+        }
+        const records = await new ProfileFiles(
+          root,
+          console.error
+        ).readWorkspaces();
+        assert.deepEqual(
+          records.map(({ path: workspace }) => workspace),
+          [chosen]
+        );
+        using database = new DatabaseSync(
+          path.join(hostProfile, "threads.sqlite"),
+          { readOnly: true }
+        );
+        assert.deepEqual(database.prepare("SELECT id FROM threads").all(), []);
+      } finally {
+        await stopService(service);
+        await rm(root, { force: true, recursive: true });
+      }
+    }
+  );
 
   test(
     "initial library snapshot and bundled fonts reach React",

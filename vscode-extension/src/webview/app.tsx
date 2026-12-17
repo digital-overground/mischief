@@ -204,7 +204,11 @@ export const App = (): React.JSX.Element => {
           transcript={transcript}
         />
       </main>
-      <SettingsDialog icons={snapshot.agentIcons} />
+      <SettingsDialog
+        hostConnection={hostConnection}
+        icons={snapshot.agentIcons}
+        requestDiscovery={requestWorkflow}
+      />
       <ProjectSetupDialog />
       <ThreadHistoryDialog
         workspace={historyWorkspace}

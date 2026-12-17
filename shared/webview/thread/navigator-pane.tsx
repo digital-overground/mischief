@@ -11,8 +11,10 @@ import type { ReactNode } from "react";
 
 import { SvgIcon } from "../../icons/icon";
 import type { AgentId } from "../config-control";
+import { ProjectHeading, workspaceFolderName } from "../project-heading";
 import { AgentIcon } from "../thread/agent-icon";
 import { isNonEmpty } from "../transcript/present";
+import { WorkspaceLabel } from "../workspace-label";
 import type { ThreadIndicator } from "./client";
 
 export interface NavigatorWorkspace {
@@ -397,23 +399,12 @@ const WorkspaceNode = ({
             }
           }}
         >
-          <span className="workspace-label">
-            <span className="name" title={workspace.name}>
-              {workspace.projectRoot === workspace.path
-                ? (workspace.branch ?? "Detached HEAD")
-                : workspace.name}
-            </span>
-            {workspace.projectRoot === workspace.path ? (
-              <span className="workspace-primary">Primary</span>
-            ) : null}
-            {workspace.projectRoot !== workspace.path &&
-            isNonEmpty(workspace.branch) ? (
-              <span className="workspace-branch" title={workspace.branch}>
-                <SvgIcon className="workspace-branch-icon" kind="gitBranch" />
-                {workspace.branch}
-              </span>
-            ) : null}
-          </span>
+          <WorkspaceLabel
+            branch={workspace.branch}
+            name={workspace.name}
+            path={workspace.path}
+            primary={workspace.projectRoot === workspace.path}
+          />
         </button>
         {workspace.current && !flyout ? (
           <IconButton
@@ -540,9 +531,6 @@ const WorkspaceNode = ({
   );
 };
 
-const folderName = (path: string): string =>
-  path.split(/[/\\]/u).at(-1) ?? path;
-
 const WorkspaceInventory = ({
   currentPath,
   rows,
@@ -569,7 +557,9 @@ const WorkspaceInventory = ({
   return (
     <>
       {[...projects]
-        .toSorted(([a], [b]) => folderName(a).localeCompare(folderName(b)))
+        .toSorted(([a], [b]) =>
+          workspaceFolderName(a).localeCompare(workspaceFolderName(b))
+        )
         .map(([root, workspaces]) => {
           const visible = workspaces.filter(
             (workspace) =>
@@ -583,19 +573,7 @@ const WorkspaceInventory = ({
           const hue = workspaces[0]?.projectHue;
           return (
             <section className="workspace-project" key={root}>
-              <h3 title={root}>
-                <span
-                  className="project-color-marker"
-                  style={
-                    hue === undefined
-                      ? undefined
-                      : { color: `hsl(${hue} 70% 62%)` }
-                  }
-                >
-                  <SvgIcon kind="folderGit2" />
-                </span>{" "}
-                {folderName(root)}
-              </h3>
+              <ProjectHeading hue={hue} root={root} />
               {visible.map(render)}
               {folded.length > 0 ? (
                 <details className="discovered-workspaces">

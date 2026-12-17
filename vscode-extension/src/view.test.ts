@@ -882,11 +882,16 @@ describe("view provider", () => {
     }
   });
 
-  test("routes the shared Workspace picker to Host lookups, not native pickers", async () => {
+  test("routes shared Workspace pickers to the Host instead of native pickers", async () => {
     const branches = [{ current: true, name: "main", remoteOnly: false }];
-    const request = vi.fn<
-      (action: string, fields: Record<string, unknown>) => Promise<unknown>
-    >(async () => await Promise.resolve(branches));
+    const candidates = [{ lastUsedAt: 1, path: "/history" }];
+    const request = vi
+      .fn<
+        (action: string, fields: Record<string, unknown>) => Promise<unknown>
+      >()
+      .mockResolvedValueOnce(branches)
+      .mockResolvedValueOnce(candidates)
+      .mockResolvedValueOnce(true);
     const postMessage = vi.fn<(message: unknown) => void>();
     let receive: ((message: unknown) => void) | undefined;
     vscode.createQuickPick.mockClear();
@@ -928,20 +933,36 @@ describe("view provider", () => {
       requestId: 1,
       type: "workflowRequest",
     });
+    receive?.({
+      action: "findMyProjects",
+      fields: {},
+      requestId: 2,
+      type: "workflowRequest",
+    });
+    receive?.({
+      action: "workspaceActivateFromHistory",
+      fields: { path: "/history" },
+      requestId: 3,
+      type: "workflowRequest",
+    });
     await vi.waitFor(() => {
-      expect(postMessage).toHaveBeenCalledWith({
-        action: { project: "/project", type: "openIssues" },
-        type: "showWorkspaceWorkflow",
-      });
-      expect(postMessage).toHaveBeenCalledWith({
-        requestId: 1,
-        type: "workflowResult",
-        value: branches,
-      });
+      expect(postMessage.mock.calls.map(([message]) => message)).toStrictEqual(
+        expect.arrayContaining([
+          {
+            action: { project: "/project", type: "openIssues" },
+            type: "showWorkspaceWorkflow",
+          },
+          { requestId: 1, type: "workflowResult", value: branches },
+          { requestId: 2, type: "workflowResult", value: candidates },
+          { requestId: 3, type: "workflowResult", value: true },
+        ])
+      );
     });
-    expect(request).toHaveBeenCalledExactlyOnceWith("projectBranches", {
-      project: "/project",
-    });
+    expect(request.mock.calls).toStrictEqual([
+      ["projectBranches", { project: "/project" }],
+      ["findMyProjects", {}],
+      ["workspaceActivateFromHistory", { path: "/history" }],
+    ]);
     expect(vscode.createQuickPick).not.toHaveBeenCalled();
     expect(vscode.showInputBox).not.toHaveBeenCalled();
   });
@@ -2234,7 +2255,8 @@ describe("view provider", () => {
     );
   });
 
-  test("starts pending Workspace prompts with the installed Agent instead of requiring MagPi", async () => {
+  test("starts pending Workspace prompts with the sole installed Agent without asking", async () => {
+    vscode.showQuickPick.mockClear();
     const newThread = vi.fn<(_id: string) => Promise<void>>(async () => {
       await Promise.resolve();
     });
@@ -2243,6 +2265,7 @@ describe("view provider", () => {
       testValue<never>({
         newThread,
         onChange: vi.fn<() => void>(),
+        preferredAgentId: () => "magpi-acp",
         prompt: async () => {
           await Promise.resolve();
         },
@@ -2260,6 +2283,7 @@ describe("view provider", () => {
     );
     await provider.newThread(true, "Read issue");
     expect(newThread.mock.calls).toStrictEqual([["codex-acp"]]);
+    expect(vscode.showQuickPick).not.toHaveBeenCalled();
   });
 
   test("clears Agent setup when the Host reports an installed Agent after activation", async () => {

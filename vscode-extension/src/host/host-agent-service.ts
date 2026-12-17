@@ -1,3 +1,4 @@
+import { installedAgentIds } from "../../../shared/agents/status";
 import type { HostClient } from "../../../shared/host/host-client";
 import type { AgentService, AgentStatus } from "../agents/service";
 import { AGENTS, AGENT_IDS, isAgentId } from "../agents/update";
@@ -78,9 +79,7 @@ export class HostAgentService implements AgentService {
   }
 
   availableAgents(): AgentId[] {
-    return this.snapshot()
-      .filter((status) => status.installedVersion !== undefined)
-      .map(({ id }) => id);
+    return installedAgentIds(this.snapshot());
   }
 
   async check(_id: AgentId, _force = false): Promise<void> {

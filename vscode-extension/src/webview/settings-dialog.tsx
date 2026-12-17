@@ -5,6 +5,7 @@ import {
   resolveAppearance,
 } from "../../../shared/theme/appearance";
 import { useAppearance } from "../../../shared/webview/appearance";
+import type { WorkspaceDiscoveryRequest } from "../../../shared/webview/find-my-projects-control";
 import { SettingsPanel } from "../../../shared/webview/settings";
 import type { AgentStatus } from "../agents/service";
 import type { AgentId } from "../agents/update";
@@ -12,9 +13,16 @@ import { postMessage } from "./bridge";
 import type { HostToWebviewMessage } from "./protocol";
 
 export const SettingsDialog = ({
+  hostConnection,
   icons,
+  requestDiscovery,
 }: {
+  hostConnection: Omit<
+    Extract<HostToWebviewMessage, { type: "hostConnection" }>,
+    "type"
+  >;
   icons?: Partial<Record<AgentId, string>>;
+  requestDiscovery: WorkspaceDiscoveryRequest;
 }): React.JSX.Element => {
   const [assignWorkspaceColors, setAssignWorkspaceColors] = useState(true);
   const [todoEnabled, setTodoEnabled] = useState<boolean | undefined>();
@@ -64,6 +72,12 @@ export const SettingsDialog = ({
       }}
       assignWorkspaceColors={assignWorkspaceColors}
       defaultAgent={defaultAgent}
+      diagnostics={[
+        { label: "Host", value: hostConnection.state },
+        ...(hostConnection.message === undefined
+          ? []
+          : [{ label: "Details", value: hostConnection.message }]),
+      ]}
       dialogRef={dialog}
       icons={icons}
       onAction={(action) => {
@@ -74,6 +88,7 @@ export const SettingsDialog = ({
         }
         postMessage(action);
       }}
+      requestDiscovery={requestDiscovery}
       todoEnabled={todoEnabled}
     />
   );

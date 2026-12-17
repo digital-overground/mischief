@@ -304,15 +304,38 @@ const divergenceFromUpstream = async (
   }
 };
 
+const readGitWorktrees = async (folder: string) => {
+  const workspace = await run(folder, "rev-parse", "--show-toplevel");
+  const records = parseWorktrees(
+    await run(workspace, "worktree", "list", "--porcelain")
+  );
+  const root = await realpath(records[0]?.path ?? workspace);
+  return { records, root, workspace };
+};
+
+export const locateGitWorkspace = async (folder: string) => {
+  try {
+    const { records, root, workspace } = await readGitWorktrees(folder);
+    const checkout = await realpath(workspace);
+    const branch = records.find(
+      ({ path: worktreePath }) =>
+        worktreePath === workspace || worktreePath === checkout
+    )?.branch;
+    return {
+      ...(branch === undefined ? {} : { branch }),
+      path: checkout,
+      projectRoot: root,
+    };
+  } catch {
+    return null;
+  }
+};
+
 export const discoverGitProject = async (
   folder: string
 ): Promise<GitProject | undefined> => {
   try {
-    const workspace = await run(folder, "rev-parse", "--show-toplevel");
-    const records = parseWorktrees(
-      await run(workspace, "worktree", "list", "--porcelain")
-    );
-    const root = await realpath(records[0]?.path ?? workspace);
+    const { records, root } = await readGitWorktrees(folder);
     const inspected = await Promise.all(
       records.map(async (record): Promise<GitWorkspace | undefined> => {
         try {

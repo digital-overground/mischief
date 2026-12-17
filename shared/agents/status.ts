@@ -17,3 +17,24 @@ export interface AgentStatus {
     | "unknown"
     | "missing";
 }
+
+export const installedAgentIds = (
+  statuses: readonly AgentStatus[]
+): AgentStatus["id"][] =>
+  statuses
+    .filter(({ installedVersion }) => installedVersion !== undefined)
+    .map(({ id }) => id);
+
+export const resolveDefaultAgent = (
+  installed: readonly AgentStatus["id"][],
+  configured?: AgentStatus["id"] | null
+): AgentStatus["id"] | undefined => {
+  if (installed.length === 1) {
+    return installed[0];
+  }
+  return configured !== undefined &&
+    configured !== null &&
+    installed.includes(configured)
+    ? configured
+    : undefined;
+};
