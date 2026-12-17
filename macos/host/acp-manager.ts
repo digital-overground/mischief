@@ -101,6 +101,7 @@ const launchFrom = async (
 /** Owns Agent sessions in the Host and leaves interactions pending for clients. */
 export class HostAcpManager {
   private readonly connections = new Map<string, HostAcpConnection>();
+  private readonly connecting = new Map<string, Promise<HostAcpConnection>>();
   private readonly sessionConnections = new Map<string, HostAcpConnection>();
   private readonly sessionWorkspaces = new Map<string, string>();
   private readonly elicitations = new Map<
@@ -316,6 +317,7 @@ export class HostAcpManager {
       connection.dispose();
     }
     this.connections.clear();
+    this.connecting.clear();
     this.sessionConnections.clear();
     this.sessionWorkspaces.clear();
   }
@@ -352,9 +354,22 @@ export class HostAcpManager {
     if (existing) {
       return existing;
     }
-    const connection = await this.newConnection(agentId, cwd);
-    this.connections.set(key, connection);
-    return connection;
+    const pending =
+      this.connecting.get(key) ?? this.newConnection(agentId, cwd);
+    this.connecting.set(key, pending);
+    try {
+      const connection = await pending;
+      if (this.connecting.get(key) === pending) {
+        this.connections.set(key, connection);
+      } else if (this.connections.get(key) !== connection) {
+        throw new Error("Agent connection start was interrupted");
+      }
+      return connection;
+    } finally {
+      if (this.connecting.get(key) === pending) {
+        this.connecting.delete(key);
+      }
+    }
   }
 
   private async newConnection(
