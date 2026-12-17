@@ -274,10 +274,7 @@ export class HostThreads {
     }
     const creating = (async () => {
       try {
-        const session = await this.acp.create(agentId, workspace);
-        record.sessionId = session.sessionId;
-        this.rememberSession(record.id, session);
-        this.loaded.add(record.id);
+        await this.createSession(record);
         await this.update(record, "idle");
       } catch (error) {
         await this.update(
@@ -291,7 +288,9 @@ export class HostThreads {
     try {
       await creating;
     } finally {
-      this.creating.delete(record.id);
+      if (this.creating.get(record.id) === creating) {
+        this.creating.delete(record.id);
+      }
     }
     return this.sessionRecord(record);
   }
@@ -398,6 +397,7 @@ export class HostThreads {
       this.acp.release?.(record.agentId, record.sessionId);
     }
     this.records.delete(threadId);
+    this.creating.delete(threadId);
     this.loaded.delete(threadId);
     this.configOptions.delete(threadId);
     this.commands.delete(threadId);
@@ -430,14 +430,9 @@ export class HostThreads {
       );
       return;
     }
-    if (record.sessionId === undefined) {
-      const session = await this.acp.create(record.agentId, record.workspace);
-      record.sessionId = session.sessionId;
-      this.rememberSession(record.id, session);
-      this.loaded.add(record.id);
-    } else {
-      await this.ensureLoaded(record);
-    }
+    await (record.sessionId === undefined
+      ? this.createSession(record)
+      : this.ensureLoaded(record));
     await this.update(record, "idle");
   }
 
@@ -720,6 +715,18 @@ export class HostThreads {
     };
   }
 
+  private async createSession(record: HostThreadRecord): Promise<string> {
+    const session = await this.acp.create(record.agentId, record.workspace);
+    if (this.records.get(record.id) !== record) {
+      this.acp.release?.(record.agentId, session.sessionId);
+      throw new Error(`Unknown Thread: ${record.id}`);
+    }
+    record.sessionId = session.sessionId;
+    this.rememberSession(record.id, session);
+    this.loaded.add(record.id);
+    return session.sessionId;
+  }
+
   private rememberSession(threadId: string, session: HostAcpSession): void {
     if (session.configOptions !== undefined) {
       this.configOptions.set(threadId, session.configOptions);
@@ -802,14 +809,7 @@ export class HostThreads {
           await this.update(record, "running");
           let { sessionId } = record;
           if (sessionId === undefined) {
-            const session = await this.acp.create(
-              record.agentId,
-              record.workspace
-            );
-            ({ sessionId } = session);
-            record.sessionId = sessionId;
-            this.rememberSession(record.id, session);
-            this.loaded.add(record.id);
+            sessionId = await this.createSession(record);
             await this.update(record, "running");
           } else {
             await this.ensureLoaded(record);
@@ -925,6 +925,10 @@ export class HostThreads {
     error?: string,
     preview?: string
   ): Promise<void> {
+    // A late Agent result must not upsert a removed or replaced Thread.
+    if (this.records.get(record.id) !== record) {
+      throw new Error(`Unknown Thread: ${record.id}`);
+    }
     const changed = record.status !== status;
     record.status = status;
     record.updatedAt = new Date().toISOString();
