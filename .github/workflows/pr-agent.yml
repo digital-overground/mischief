@@ -26,4 +26,13 @@ jobs:
           CONFIG.USE_REPO_SETTINGS_FILE: 'false'
           GITHUB_ACTION_CONFIG.AUTO_DESCRIBE: 'false'
           GITHUB_ACTION_CONFIG.AUTO_REVIEW: 'true'
-          GITHUB_ACTION_CONFIG.AUTO_IMPROVE: 'false'
+          GITHUB_ACTION_CONFIG.AUTO_IMPROVE: 'true'
+          PR_CODE_SUGGESTIONS.COMMITTABLE_CODE_SUGGESTIONS: 'true'
+          PR_REVIEWER.REQUIRE_RISK_ASSESSMENT: 'true'
+          PR_REVIEWER.REQUIRE_FAILURE_MODES: 'true'
+          PR_REVIEWER.REQUIRE_PRIORITY_FILES: 'true'
+          PR_REVIEWER.EXTRA_INSTRUCTIONS: >-
+            Prioritize correctness regressions, data loss, cross-client behavior, and missing
+            regression tests. For each finding, cite the changed line, describe the scenario
+            that exposes it and its user impact, and suggest the smallest fix or test.
+            Skip style nits and do not invent findings.
