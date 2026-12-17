@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import * as vscode from "vscode";
 
+import { resolveDefaultAgent } from "../../shared/agents/status";
 import type { AppSettings } from "../../shared/app-settings";
 import { isAppSettings } from "../../shared/app-settings";
 import { HostClient } from "../../shared/host/host-client";
@@ -46,12 +47,11 @@ const defaultAgentSetting = (
 const configuredAvailableAgent = (
   manager: AgentService,
   defaultAgent?: AppSettings["defaultAgent"]
-): AgentId | undefined => {
-  const agentId = defaultAgentSetting(defaultAgent);
-  return agentId !== undefined && manager.availableAgents().includes(agentId)
-    ? agentId
-    : undefined;
-};
+): AgentId | undefined =>
+  resolveDefaultAgent(
+    manager.availableAgents(),
+    defaultAgentSetting(defaultAgent)
+  );
 
 const softwareSetup = (
   manager: AgentService,
@@ -174,7 +174,7 @@ export const activate = async (
     context.globalState,
     database,
     softwareSetup(hostAgents, context.globalState, () =>
-      defaultAgentSetting(appSettings?.defaultAgent)
+      configuredAvailableAgent(hostAgents, appSettings?.defaultAgent)
     ),
     hostAgents,
     hostClient

@@ -12,6 +12,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 
+import { isAbsoluteProfilePath } from "../../shared/profile/profile-files.js";
 import {
   sourceBranches,
   getGitHubIssueRepository,
@@ -22,6 +23,7 @@ import { userShellEnvironment } from "./acp.js";
 import { HostAgentInstaller } from "./agent-installer.js";
 import { HostAppSettings } from "./app-settings.js";
 import { workspaceContextItems } from "./context.js";
+import { findMyProjects } from "./find-my-projects.js";
 import {
   activateWorkspace,
   deactivateWorkspace,
@@ -342,6 +344,25 @@ const command = (
           throw new TypeError("Workspace is not active in Mischief");
         }
         return await workspaceContextItems(candidate);
+      });
+      break;
+    }
+    case "findMyProjects": {
+      respond(
+        async () => await findMyProjects(process.env.MISCHIEF_PROFILE_DB)
+      );
+      break;
+    }
+    case "workspaceActivateFromHistory": {
+      respond(async () => {
+        if (!isAbsoluteProfilePath(candidate) || candidate.length > 4096) {
+          throw new TypeError("Invalid Workspace path");
+        }
+        await activateWorkspace(candidate, process.env.MISCHIEF_PROFILE_DB, {
+          exactPath: true,
+        });
+        await refresh();
+        return true;
       });
       break;
     }
@@ -968,7 +989,7 @@ const startDaemon = async (): Promise<void> => {
           clients.add(client);
           writeClient(
             client,
-            `${JSON.stringify({ features: ["hostTurnQueue", "positionedTranscript", "projects", "workspaceContext", "workspaceActivateDiscovered", "workspaceInventory"], type: "hello", version: 1 })}\n`
+            `${JSON.stringify({ features: ["hostTurnQueue", "positionedTranscript", "projects", "workspaceContext", "workspaceActivateDiscovered", "workspaceInventory", "findMyProjects"], type: "hello", version: 1 })}\n`
           );
           writeClient(
             client,

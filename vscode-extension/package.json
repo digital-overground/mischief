@@ -163,7 +163,7 @@
         "mischief.defaultAgent": {
           "type": "string",
           "default": "",
-          "description": "Default Agent for new Threads. Leave empty to choose an Agent each time. Existing Threads keep their original Agent."
+          "description": "Default Agent for new Threads when multiple Agents are installed. Leave empty to choose each time. A sole installed Agent is used automatically. Existing Threads keep their original Agent."
         },
         "mischief.copyIgnoredItems": {
           "type": "array",

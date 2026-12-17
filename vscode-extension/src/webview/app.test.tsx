@@ -71,6 +71,14 @@ const sendHostMessage = async (data: HostToWebviewMessage): Promise<void> => {
   });
 };
 
+const selectSettingsTab = (section: string): void => {
+  act(() => {
+    document
+      .querySelector<HTMLButtonElement>(`#settings-tab-${section}`)
+      ?.click();
+  });
+};
+
 const threadState = (
   id: string,
   drafts: string[],
@@ -935,121 +943,274 @@ describe("React webview", () => {
     }
   });
 
-  test("opens Settings and toggles Workspace window colors", async () => {
+  test("switches between the four Settings tabs with the keyboard", async () => {
     const unmount = await renderApp();
-    const dialog =
-      document.querySelector<HTMLDialogElement>("#settings-dialog");
-    const checkbox = dialog?.querySelector<HTMLInputElement>(
-      'input[type="checkbox"]'
-    );
-    const todo = dialog?.querySelector<HTMLInputElement>(
-      'input[aria-describedby="todo-extension-description"]'
-    );
-    const defaultAgent =
-      dialog?.querySelector<HTMLButtonElement>("#default-agent");
-    const close = dialog?.querySelector<HTMLButtonElement>(
-      '[aria-label="Close Settings"]'
-    );
-    if (!dialog || !checkbox || !todo || !defaultAgent || !close) {
-      throw new Error("Missing Settings controls");
-    }
-    Object.defineProperties(dialog, {
-      close: {
+    try {
+      const dialog =
+        document.querySelector<HTMLDialogElement>("#settings-dialog");
+      if (!dialog) {
+        throw new Error("Missing Settings dialog");
+      }
+      Object.defineProperty(dialog, "showModal", {
         value: () => {
-          dialog.removeAttribute("open");
+          dialog.open = true;
+        },
+      });
+      await sendHostMessage({
+        agents: [],
+        assignWorkspaceColors: true,
+        defaultAgent: "",
+        type: "showSettings",
+      });
+      const tabs = [
+        ...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ];
+      expect(tabs.map((tab) => tab.textContent)).toStrictEqual([
+        "Appearance",
+        "Projects",
+        "Agents",
+        "Diagnostics",
+      ]);
+      const active = () => ({
+        panel: dialog
+          .querySelector('[role="tabpanel"]:not([hidden])')
+          ?.getAttribute("aria-labelledby"),
+        tab: dialog.querySelector('[role="tab"][aria-selected="true"]')
+          ?.textContent,
+      });
+      expect(active()).toStrictEqual({
+        panel: "settings-tab-Appearance",
+        tab: "Appearance",
+      });
+      const press = (key: string): void => {
+        act(() => {
+          dialog
+            .querySelector(":focus")
+            ?.dispatchEvent(
+              new KeyboardEvent("keydown", { bubbles: true, key })
+            );
+        });
+      };
+      tabs[0].focus();
+      press("ArrowDown");
+      expect({ ...active(), focus: document.activeElement }).toStrictEqual({
+        focus: tabs[1],
+        panel: "settings-tab-Projects",
+        tab: "Projects",
+      });
+      press("End");
+      expect(
+        dialog.querySelector('[role="tabpanel"]:not([hidden])')?.textContent
+      ).toContain("Hostconnected");
+      press("ArrowDown");
+      expect(document.activeElement).toBe(tabs[0]);
+    } finally {
+      await unmount();
+    }
+  });
+
+  test("Settings imports only checked Pi discovery results", async () => {
+    const { prototype } = HTMLDialogElement;
+    Object.defineProperties(prototype, {
+      close: {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = false;
         },
       },
       showModal: {
-        value: () => {
-          dialog.setAttribute("open", "");
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = true;
         },
       },
     });
-    const defaultChecked = checkbox.checked;
-
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          data: {
-            agents: [
-              {
-                id: "magpi-acp",
-                installedVersion: "0.3.0",
-                latestVersion: "0.3.0",
-                name: "MagPi",
-                state: "current",
-              },
-            ],
-            assignWorkspaceColors: false,
-            defaultAgent: "",
-            todoExtensionEnabled: true,
-            type: "showSettings",
-          } satisfies HostToWebviewMessage,
-        })
+    const unmount = await renderApp();
+    try {
+      await sendHostMessage({
+        agents: [],
+        assignWorkspaceColors: true,
+        defaultAgent: "",
+        type: "showSettings",
+      });
+      selectSettingsTab("Projects");
+      const reply = async (value: unknown): Promise<void> => {
+        const { requestId } = testValue<{ requestId: number }>(
+          postMessage.mock.lastCall?.[0]
+        );
+        await sendHostMessage({ requestId, type: "workflowResult", value });
+      };
+      act(() => {
+        document
+          .querySelector<HTMLButtonElement>(
+            'button[aria-describedby="workspace-discovery-description"]'
+          )
+          ?.click();
+      });
+      expect(postMessage.mock.lastCall?.[0]).toMatchObject({
+        action: "findMyProjects",
+        fields: {},
+      });
+      await reply([
+        {
+          lastUsedAt: 100,
+          path: "/worktrees/feature",
+          projectRoot: "/project",
+        },
+        { lastUsedAt: 200, path: "/standalone" },
+      ]);
+      const picker = document.querySelector<HTMLDialogElement>(
+        ".find-projects-dialog"
       );
-    });
+      expect(picker?.open).toBeTruthy();
+      act(() => {
+        [...(picker?.querySelectorAll("button") ?? [])]
+          .find((button) => button.textContent === "Add selected")
+          ?.click();
+      });
+      expect(postMessage.mock.lastCall?.[0]).toMatchObject({
+        action: "workspaceActivateFromHistory",
+        fields: { path: "/worktrees/feature" },
+      });
+      await reply(true);
+      expect(document.querySelector(".find-projects-dialog")).toBeNull();
+    } finally {
+      await unmount();
+      Reflect.deleteProperty(prototype, "close");
+      Reflect.deleteProperty(prototype, "showModal");
+    }
+  });
 
-    expect({
-      agent: dialog.querySelector(".settings-agent")?.textContent,
-      checked: checkbox.checked,
-      defaultAgent: defaultAgent.textContent?.trim(),
-      defaultChecked,
-      description: dialog.querySelector(".settings-description")?.textContent,
-      open: dialog.open,
-      title: dialog.querySelector(".settings-name")?.textContent,
-      todoChecked: todo.checked,
-    }).toStrictEqual({
-      agent: "MagPiInstalled 0.3.0 · Latest 0.3.0 · Up to dateInstall managed",
+  test("shows the sole installed Agent as the automatic default without saving it", async () => {
+    const unmount = await renderApp();
+    try {
+      const magpi = {
+        id: "magpi-acp",
+        installedVersion: "1.0.0",
+        name: "MagPi",
+        state: "current",
+      } as const;
+      const codex = {
+        id: "codex-acp",
+        name: "Codex",
+        state: "missing",
+      } as const;
+      await sendHostMessage({
+        agents: [magpi, codex],
+        assignWorkspaceColors: true,
+        defaultAgent: "codex-acp",
+        open: false,
+        type: "showSettings",
+      });
+      postMessage.mockClear();
+      selectSettingsTab("Agents");
+      expect(document.querySelector("#default-agent")?.textContent).toBe(
+        "MagPiOnly installed Agent"
+      );
+      expect(document.querySelector("button#default-agent")).toBeNull();
+
+      await sendHostMessage({
+        agents: [
+          magpi,
+          { ...codex, installedVersion: "1.0.0", state: "current" },
+        ],
+        type: "agents",
+      });
+      expect(document.querySelector("button#default-agent")?.textContent).toBe(
+        "Codex"
+      );
+      expect(postMessage).not.toHaveBeenCalled();
+    } finally {
+      await unmount();
+    }
+  });
+
+  test("opens Settings and sends controls from the Projects and Agents sections", async () => {
+    const unmount = await renderApp();
+    const dialog =
+      document.querySelector<HTMLDialogElement>("#settings-dialog");
+    if (!dialog) {
+      throw new Error("Missing Settings dialog");
+    }
+    Object.defineProperty(dialog, "showModal", {
+      value: () => {
+        dialog.open = true;
+      },
+    });
+    await sendHostMessage({
+      agents: [
+        {
+          id: "magpi-acp",
+          installedVersion: "0.3.0",
+          latestVersion: "0.3.0",
+          name: "MagPi",
+          state: "current",
+        },
+        {
+          id: "codex-acp",
+          installedVersion: "1.0.0",
+          name: "Codex",
+          state: "current",
+        },
+      ],
+      assignWorkspaceColors: false,
+      defaultAgent: "",
+      todoExtensionEnabled: true,
+      type: "showSettings",
+    });
+    selectSettingsTab("Projects");
+    const colors = dialog.querySelector<HTMLInputElement>(
+      'input[aria-describedby="assign-workspace-colors-description"]'
+    );
+    expect({ checked: colors?.checked, open: dialog.open }).toStrictEqual({
       checked: false,
-      defaultAgent: "Choose each time",
-      defaultChecked: true,
-      description:
-        "Use a consistent color for each Project in the sidebar and in new VS Code Workspace windows. Existing window colors are preserved.",
       open: true,
-      title: "Project colors",
-      todoChecked: true,
     });
-
     postMessage.mockClear();
     act(() => {
-      defaultAgent.click();
+      colors?.click();
     });
-    const magpiOption = [
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: "setAssignWorkspaceColors",
+      value: true,
+    });
+
+    selectSettingsTab("Agents");
+    const defaultAgent =
+      dialog.querySelector<HTMLButtonElement>("#default-agent");
+    const todo = dialog.querySelector<HTMLInputElement>(
+      'input[aria-describedby="todo-extension-description"]'
+    );
+    expect({
+      agent: dialog.querySelector(".settings-agent")?.textContent,
+      defaultAgent: defaultAgent?.textContent?.trim(),
+      todoChecked: todo?.checked,
+    }).toStrictEqual({
+      agent: "MagPiInstalled 0.3.0 · Latest 0.3.0 · Up to dateInstall managed",
+      defaultAgent: "Choose each time",
+      todoChecked: true,
+    });
+    postMessage.mockClear();
+    act(() => {
+      defaultAgent?.click();
+    });
+    const magpi = [
       ...dialog.querySelectorAll<HTMLButtonElement>('[role="option"]'),
     ].find((option) => option.textContent?.includes("MagPi"));
-    if (!magpiOption) {
-      throw new Error("Missing MagPi option");
-    }
     act(() => {
-      magpiOption.click();
+      magpi?.click();
     });
-    expect({
-      expanded: defaultAgent.getAttribute("aria-expanded"),
-      label: defaultAgent.textContent?.trim(),
-    }).toStrictEqual({ expanded: "false", label: "MagPi" });
     expect(postMessage).toHaveBeenCalledExactlyOnceWith({
       id: "magpi-acp",
       type: "setDefaultAgent",
     });
     postMessage.mockClear();
     act(() => {
-      checkbox.click();
-    });
-    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
-      type: "setAssignWorkspaceColors",
-      value: true,
-    });
-    postMessage.mockClear();
-    act(() => {
-      todo.click();
+      todo?.click();
     });
     expect(postMessage).toHaveBeenCalledExactlyOnceWith({
       type: "setTodoExtensionEnabled",
       value: false,
-    });
-
-    act(() => {
-      close.click();
     });
     await unmount();
   });
@@ -1096,6 +1257,7 @@ describe("React webview", () => {
         })
       );
     });
+    selectSettingsTab("Agents");
     act(() => {
       document.querySelector<HTMLButtonElement>("#default-agent")?.click();
     });
@@ -1121,6 +1283,7 @@ describe("React webview", () => {
     const style = document.createElement("style");
     style.textContent = readFileSync("../shared/webview/webview.css", "utf-8");
     document.head.append(style);
+    selectSettingsTab("Agents");
     const picker = document.querySelector(".settings-agent-picker");
     const trigger = document.querySelector<HTMLButtonElement>("#default-agent");
     if (!picker || !trigger) {
@@ -1139,6 +1302,7 @@ describe("React webview", () => {
     const unmount = await renderApp();
     const dialog =
       document.querySelector<HTMLDialogElement>("#settings-dialog");
+    selectSettingsTab("Agents");
     const trigger = dialog?.querySelector<HTMLButtonElement>("#default-agent");
     if (!dialog || !trigger) {
       throw new Error("Missing Default Agent control");
@@ -1214,6 +1378,7 @@ describe("React webview", () => {
         })
       );
     });
+    selectSettingsTab("Agents");
     const buttons = document.querySelectorAll<HTMLButtonElement>(
       ".settings-agent button"
     );

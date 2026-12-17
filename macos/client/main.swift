@@ -93,7 +93,7 @@ private func startBackgroundHost(_ host: URL) throws {
     }
     try files.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
     var hostEnvironment: [String: String] = [:]
-    for name in ["MISCHIEF_HOST_PROFILE", "MISCHIEF_HOST_SOCKET", "MISCHIEF_PROFILE_DB", "MISCHIEF_DISABLE_THREAD_NOTIFICATIONS"] {
+    for name in ["MISCHIEF_HOST_PROFILE", "MISCHIEF_HOST_SOCKET", "MISCHIEF_PROFILE_DB", "MISCHIEF_DISABLE_THREAD_NOTIFICATIONS", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] {
         if let value = environment[name] { hostEnvironment[name] = value }
     }
     let job: [String: Any] = [
@@ -524,6 +524,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
                   library?.workspaces?.contains(where: { $0.projectRoot == project }) == true else { return }
             send(body)
         case "agentStatus", "appSettings", "setAppSetting":
+            send(body)
+        case "findMyProjects", "workspaceActivateFromHistory":
+            guard message.frameInfo.isMainFrame, message.webView === webView else { return }
+            guard hostFeatures.contains("findMyProjects") else { unsupportedHostAction(body); return }
             send(body)
         case "workspaceInventory":
             guard hostFeatures.contains(action) else { unsupportedHostAction(body); return }

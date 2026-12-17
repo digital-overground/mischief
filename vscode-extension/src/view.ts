@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import MarkdownIt from "markdown-it";
 import * as vscode from "vscode";
 
+import { resolveDefaultAgent } from "../../shared/agents/status";
 import type { AppSettings } from "../../shared/app-settings";
 import type { HostConnectionStatus } from "../../shared/host/host-client";
 import type { ProfileDatabase } from "../../shared/profile/profile-database";
@@ -480,7 +481,10 @@ export class MischiefView implements vscode.WebviewViewProvider {
     initialPrompt?: string
   ): Promise<boolean> {
     const available = this.agentManager?.availableAgents() ?? [];
-    let agentId = this.threads.preferredAgentId?.();
+    const preferred = this.threads.preferredAgentId?.();
+    let agentId = this.agentManager
+      ? resolveDefaultAgent(available, preferred)
+      : preferred;
     if (agentId === undefined && (available.length > 0 || !this.setup)) {
       agentId = await this.pickAgent();
     }
@@ -992,6 +996,28 @@ export class MischiefView implements vscode.WebviewViewProvider {
     return null;
   }
 
+  private async workspaceDiscovery(
+    action: "findMyProjects" | "workspaceActivateFromHistory",
+    fields: unknown
+  ): Promise<unknown> {
+    if (!this.settingsHost) {
+      throw new Error("Mischief Host is unavailable");
+    }
+    if (
+      this.hostConnection?.state === "connected" &&
+      this.hostConnection.features?.includes("findMyProjects") !== true
+    ) {
+      throw new Error("Update Mischief Host to use Find my projects");
+    }
+    if (action === "findMyProjects") {
+      return await this.settingsHost.request(action, {});
+    }
+    if (!isRecord(fields) || typeof fields.path !== "string") {
+      throw new Error("Invalid Workspace path");
+    }
+    return await this.settingsHost.request(action, { path: fields.path });
+  }
+
   private async handleWorkflowRequest(
     data: Record<string, unknown>
   ): Promise<void> {
@@ -1011,6 +1037,13 @@ export class MischiefView implements vscode.WebviewViewProvider {
     try {
       if (action === "agentHistory" || action === "reopenThread") {
         reply({ value: await this.threadHistory(action, fields) });
+        return;
+      }
+      if (
+        action === "findMyProjects" ||
+        action === "workspaceActivateFromHistory"
+      ) {
+        reply({ value: await this.workspaceDiscovery(action, fields) });
         return;
       }
       if (
@@ -1327,11 +1360,16 @@ export class MischiefView implements vscode.WebviewViewProvider {
     } else {
       const prompt = this.setupPrompt;
       const available = this.agentManager?.availableAgents() ?? [];
-      const agentId =
-        this.setupAgentId !== undefined && available.includes(this.setupAgentId)
-          ? this.setupAgentId
-          : (this.threads.preferredAgentId?.() ??
-            (available.length === 1 ? available[0] : undefined));
+      const preferred = this.threads.preferredAgentId?.();
+      let agentId = this.agentManager
+        ? resolveDefaultAgent(available, preferred)
+        : preferred;
+      if (
+        this.setupAgentId !== undefined &&
+        available.includes(this.setupAgentId)
+      ) {
+        agentId = this.setupAgentId;
+      }
       this.setupPrompt = undefined;
       this.setupAgentId = undefined;
       await (agentId === undefined

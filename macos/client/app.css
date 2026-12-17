@@ -16,44 +16,15 @@
 .navigator #navigator-list {
   padding: 4px 10px 12px;
 }
-.navigator .workspace-project h3 {
-  margin: 16px 4px 8px;
-  font-size: 15px;
-}
-.navigator .workspace-project h3 svg {
-  width: 17px;
-  height: 17px;
-}
-.navigator .workspace-node {
-  margin-block: 4px;
-  padding: 4px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-}
 .navigator .workspace-node[data-selected-workspace="true"] {
   border-color: color-mix(in srgb, var(--hl-fg-dim) 60%, var(--hl-border));
   background: var(--hl-bg-alt);
 }
-.navigator .workspace-node .row {
-  border-radius: 4px;
-}
-.navigator .workspace-node .row-open {
+.navigator .thread-row .row-open {
   padding-block: 5px;
 }
-.navigator .workspace-label {
-  flex-wrap: wrap;
-  column-gap: 6px;
-}
-.navigator .workspace-label .name,
 .navigator .thread-label .name {
   font-weight: 600;
-}
-.navigator .workspace-branch {
-  flex-basis: 100%;
-  max-width: 100%;
-  margin-left: 0;
-  color: var(--hl-fg-dim);
-  font-family: inherit;
 }
 .navigator .thread-label {
   flex: 1;
@@ -245,29 +216,6 @@
 .app-settings-toggle svg {
   width: 16px;
   height: 16px;
-}
-.settings-error,
-.settings-diagnostics {
-  padding: 12px;
-}
-.settings-diagnostics {
-  font: 12px var(--mischief-mono-font);
-}
-.settings-diagnostics summary {
-  cursor: pointer;
-}
-.settings-diagnostics dl {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 6px 12px;
-  margin: 8px 0 0;
-}
-.settings-diagnostics dt {
-  color: var(--hl-fg-dim);
-}
-.settings-diagnostics dd {
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 @media (max-width: 600px) {
   .detail {

@@ -451,25 +451,32 @@ const appSettings = document.querySelector("#settings-dialog");
 if (!(appSettings instanceof HTMLDialogElement)) {
   throw new Error("App Settings dialog missing");
 }
-const diagnostics = appSettings.querySelector(".settings-diagnostics");
-check(
-  appSettings.open &&
-    diagnostics instanceof HTMLDetailsElement &&
-    !diagnostics.open &&
-    appSettings.lastElementChild === diagnostics &&
-    diagnostics.textContent.includes("Notification permission"),
-  "Settings did not show collapsed diagnostics as its last section"
+check(appSettings.open, "Settings did not open");
+/** @param {string} name Settings tab label. */
+const clickSettingsTab = (name) => {
+  const tab = appSettings.querySelector(`#settings-tab-${name}`);
+  if (!(tab instanceof HTMLButtonElement)) {
+    throw new Error(`Missing Settings tab: ${name}`);
+  }
+  tab.click();
+};
+clickSettingsTab("Diagnostics");
+await waitFor(
+  () =>
+    appSettings
+      .querySelector(
+        "#settings-panel-Diagnostics:not([hidden]) .settings-diagnostics"
+      )
+      ?.textContent.includes("Notification permission") === true,
+  "Diagnostics tab did not show notification permission"
 );
-diagnostics?.querySelector("summary")?.click();
-check(
-  diagnostics instanceof HTMLDetailsElement && diagnostics.open,
-  "Diagnostics did not expand"
-);
-appSettings.close();
-settingsGear.click();
-check(
-  diagnostics instanceof HTMLDetailsElement && !diagnostics.open,
-  "Diagnostics did not collapse on reopening Settings"
+clickSettingsTab("Appearance");
+await waitFor(
+  () =>
+    appSettings.querySelector(
+      "#settings-panel-Appearance:not([hidden]) .appearance-settings"
+    ) !== null,
+  "Appearance tab did not open"
 );
 const systemScheme = matchMedia("(prefers-color-scheme: dark)").matches
   ? "dark"

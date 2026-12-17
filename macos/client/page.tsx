@@ -15,6 +15,7 @@ import {
 import { ThreadTranscript } from "../../shared/acp/transcript-restore";
 import type { TranscriptEvent } from "../../shared/acp/transcript-restore";
 import agentConfig from "../../shared/agents/config.json";
+import { resolveDefaultAgent } from "../../shared/agents/status";
 import type { AgentStatus as ManagedAgentStatus } from "../../shared/agents/status";
 import type { AppSettings } from "../../shared/app-settings";
 import { isAppSettings } from "../../shared/app-settings";
@@ -494,7 +495,6 @@ const App = (): React.JSX.Element => {
   const [state, setState] = useState<State | null>(null);
   const hostReady = state?.host === "running";
   const settings = useRef<HTMLDialogElement>(null);
-  const diagnostics = useRef<HTMLDetailsElement>(null);
   const [appearance, setAppearance] = useState(defaultAppearance);
   const { contrast, palette, scheme } = useAppearance(appearance, "macos");
   useLayoutEffect(() => {
@@ -531,9 +531,6 @@ const App = (): React.JSX.Element => {
   const openSettings = (): void => {
     if (settings.current?.open === true) {
       settings.current.close();
-    }
-    if (diagnostics.current) {
-      diagnostics.current.open = false;
     }
     settings.current?.showModal();
     setSettingsError("");
@@ -908,7 +905,6 @@ const App = (): React.JSX.Element => {
   useEffect(() => {
     let cancelled = false;
     if (newThreadWorkspace !== null) {
-      agentDialog.current?.showModal();
       setInstalledAgents(null);
       setInstallAgentId(null);
       setAgentError("");
@@ -921,17 +917,22 @@ const App = (): React.JSX.Element => {
             const available = value
               .filter((entry) => typeof entry.version === "string")
               .map((entry) => entry.agentId);
-            const preferred = appSettings.defaultAgent;
-            if (preferred && available.includes(preferred)) {
+            const preferred = resolveDefaultAgent(
+              available,
+              appSettings.defaultAgent
+            );
+            if (preferred !== undefined) {
               setNewThreadWorkspace(null);
               createThread(newThreadWorkspace, preferred);
             } else {
               setInstalledAgents(available);
+              agentDialog.current?.showModal();
             }
           }
         })
         .catch((error: unknown) => {
           if (!cancelled) {
+            agentDialog.current?.showModal();
             setAgentError(
               error instanceof Error ? error.message : String(error)
             );
@@ -1567,34 +1568,25 @@ const App = (): React.JSX.Element => {
         }}
         assignWorkspaceColors={appSettings.projectColors ?? true}
         defaultAgent={appSettings.defaultAgent ?? ""}
+        diagnostics={[
+          { label: "Host", value: state?.host ?? "connecting" },
+          { label: "PID", value: state?.pid ?? "—" },
+          { label: "View", value: state?.view ?? "—" },
+          { label: "Badge", value: state?.badge ?? "—" },
+          {
+            label: "Notification permission",
+            value: state?.permission ?? "checking",
+          },
+        ]}
         dialogRef={settings}
         disabled={!hostReady}
+        error={settingsError}
         onAction={(action) => {
           void changeSettings(action).catch(handleSettingsError);
         }}
+        requestDiscovery={request}
         todoEnabled={appSettings.todoExtensionEnabled}
-      >
-        {settingsError.length > 0 ? (
-          <p className="settings-error" role="alert">
-            {settingsError}
-          </p>
-        ) : null}
-        <details className="settings-diagnostics" ref={diagnostics}>
-          <summary>Diagnostics</summary>
-          <dl>
-            <dt>Host</dt>
-            <dd>{state?.host ?? "connecting"}</dd>
-            <dt>PID</dt>
-            <dd>{state?.pid ?? "—"}</dd>
-            <dt>View</dt>
-            <dd>{state?.view ?? "—"}</dd>
-            <dt>Badge</dt>
-            <dd>{state?.badge ?? "—"}</dd>
-            <dt>Notification permission</dt>
-            <dd>{state?.permission ?? "checking"}</dd>
-          </dl>
-        </details>
-      </SettingsPanel>
+      />
       <div className="mac-status-bar">
         <button
           aria-label="Open App Settings"
