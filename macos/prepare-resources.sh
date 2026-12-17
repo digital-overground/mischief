@@ -34,6 +34,11 @@ chmod +x "$resources/node"
 codesign --force --sign "$identity" --options runtime --entitlements node.entitlements "$resources/node"
 PATH="$resources:$PATH" bash build-client.sh "$resources"
 PATH="$resources:$PATH" ./node_modules/.bin/esbuild host/host.ts --bundle --platform=node --format=esm --outfile="$resources/Host.mjs"
+{
+  echo "$expected"
+  # The archive checksum identifies Node and npm; signing adds a new timestamp.
+  shasum -a 256 "$resources/Host.mjs" node.entitlements "$resources/bin/npm" "$resources/bin/npx" | awk '{print $1}'
+} > "$resources/Host.revision"
 PATH="$resources:$PATH" ./node_modules/.bin/esbuild client/host-bridge.ts --bundle --platform=node --format=esm --outfile="$resources/HostBridge.mjs"
 xcrun swift client/icon.swift ../vscode-extension/media/icon.png "$resources/Mischief.png"
 sips -s format icns "$resources/Mischief.png" --out "$resources/Mischief.icns" >/dev/null

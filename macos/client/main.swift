@@ -14,6 +14,10 @@ private func ensurePrivateDirectory(_ directory: URL) throws {
     try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
 }
 
+private let hostJobLabel = ProcessInfo.processInfo.environment["MISCHIEF_HOST_JOB_LABEL"] ?? "works.digitaloverground.mischief.host"
+private let hostJobDomain = "gui/\(getuid())"
+private let hostJobService = "\(hostJobDomain)/\(hostJobLabel)"
+
 private func installHost() throws -> URL {
     let files = FileManager.default
     let root: URL
@@ -27,13 +31,25 @@ private func installHost() throws -> URL {
     try ensurePrivateDirectory(root.deletingLastPathComponent())
     try ensurePrivateDirectory(root)
 
-    // shortcut: installed Hosts are reused; add safe replacement when Host upgrades ship.
-    if files.fileExists(atPath: root.appendingPathComponent("Host.mjs").path) { return root }
     guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
+    let revision = try Data(contentsOf: resources.appendingPathComponent("Host.revision"))
+    let hasInstalledHost = files.fileExists(atPath: root.appendingPathComponent("Host.mjs").path)
+    if hasInstalledHost, (try? Data(contentsOf: root.appendingPathComponent("Host.revision"))) == revision { return root }
+
+    let backgroundEnabled = ProcessInfo.processInfo.environment["MISCHIEF_DISABLE_BACKGROUND_HOST"] != "1"
+    let registered = hasInstalledHost && backgroundEnabled ? try runLaunchctl(["print", hostJobService]) == 0 : false
+    if registered && !ProcessInfo.processInfo.arguments.contains("--smoke-launch-host") {
+        let alert = NSAlert()
+        alert.messageText = "Update Mischief Host?"
+        alert.informativeText = "This app includes a different Host version. Restarting the Host disconnects VS Code and interrupts active Threads. Finish active work first, or choose Not Now and reopen Mischief later."
+        alert.addButton(withTitle: "Not Now")
+        alert.addButton(withTitle: "Update and Restart Host")
+        guard alert.runModal() == .alertSecondButtonReturn else { return root }
+    }
     let staging = root.deletingLastPathComponent().appendingPathComponent(".Host.\(UUID().uuidString).staged", isDirectory: true)
     defer { try? files.removeItem(at: staging) }
     try files.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    for (name, permissions) in [("node", 0o700), ("Host.mjs", 0o600)] {
+    for (name, permissions) in [("node", 0o700), ("Host.mjs", 0o600), ("Host.revision", 0o600)] {
         let destination = staging.appendingPathComponent(name)
         try files.copyItem(at: resources.appendingPathComponent(name), to: destination)
         try files.setAttributes([.posixPermissions: permissions], ofItemAtPath: destination.path)
@@ -41,7 +57,15 @@ private func installHost() throws -> URL {
     for directory in ["bin", "npm"] {
         try files.copyItem(at: resources.appendingPathComponent(directory, isDirectory: true), to: staging.appendingPathComponent(directory, isDirectory: true))
     }
-    _ = try files.replaceItemAt(root, withItemAt: staging)
+    if registered {
+        guard try runLaunchctl(["bootout", hostJobService]) == 0 else { throw CocoaError(.executableLoad) }
+    }
+    do {
+        _ = try files.replaceItemAt(root, withItemAt: staging)
+    } catch {
+        if registered { try? startBackgroundHost(root) }
+        throw error
+    }
     return root
 }
 
@@ -59,16 +83,13 @@ private func runLaunchctl(_ arguments: [String]) throws -> Int32 {
 private func startBackgroundHost(_ host: URL) throws {
     if ProcessInfo.processInfo.environment["MISCHIEF_DISABLE_BACKGROUND_HOST"] == "1" { return }
     let environment = ProcessInfo.processInfo.environment
-    let label = environment["MISCHIEF_HOST_JOB_LABEL"] ?? "works.digitaloverground.mischief.host"
-    let domain = "gui/\(getuid())"
-    let service = "\(domain)/\(label)"
     let files = FileManager.default
     let plist: URL
     if let override = environment["MISCHIEF_HOST_LAUNCH_AGENT_PATH"] {
         guard override.hasPrefix("/") else { throw CocoaError(.fileWriteInvalidFileName) }
         plist = URL(fileURLWithPath: override)
     } else {
-        plist = files.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/\(label).plist")
+        plist = files.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/\(hostJobLabel).plist")
     }
     try files.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
     var hostEnvironment: [String: String] = [:]
@@ -78,7 +99,7 @@ private func startBackgroundHost(_ host: URL) throws {
     let job: [String: Any] = [
         "EnvironmentVariables": hostEnvironment,
         "KeepAlive": false,
-        "Label": label,
+        "Label": hostJobLabel,
         "ProcessType": "Background",
         "ProgramArguments": [host.appendingPathComponent("node").path, host.appendingPathComponent("Host.mjs").path, "--daemon"],
         "RunAtLoad": false,
@@ -90,13 +111,13 @@ private func startBackgroundHost(_ host: URL) throws {
     let data = try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0)
     try data.write(to: plist, options: .atomic)
     try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: plist.path)
-    if try runLaunchctl(["print", service]) != 0 {
-        let bootstrapped = try runLaunchctl(["bootstrap", domain, plist.path]) == 0
+    if try runLaunchctl(["print", hostJobService]) != 0 {
+        let bootstrapped = try runLaunchctl(["bootstrap", hostJobDomain, plist.path]) == 0
         if !bootstrapped {
-            guard try runLaunchctl(["print", service]) == 0 else { throw CocoaError(.executableLoad) }
+            guard try runLaunchctl(["print", hostJobService]) == 0 else { throw CocoaError(.executableLoad) }
         }
     }
-    guard try runLaunchctl(["kickstart", service]) == 0 else { throw CocoaError(.executableLoad) }
+    guard try runLaunchctl(["kickstart", hostJobService]) == 0 else { throw CocoaError(.executableLoad) }
 }
 
 private struct LibraryThread: Decodable {
@@ -200,6 +221,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
             verifyLibraryLoaded(deadline: .now() + 15)
         }
         if arguments.contains("--smoke-install-host") || arguments.contains("--smoke-launch-host") {
+            if let hostError {
+                fputs("\(hostError)\n", stderr)
+                exit(1)
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NSApp.terminate(nil) }
         }
         if arguments.contains("--smoke-close") {

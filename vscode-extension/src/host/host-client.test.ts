@@ -286,6 +286,21 @@ describe("Host client", () => {
     client.close();
   });
 
+  test("reports that the macOS app must be opened when the Host is not installed", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mischief-host-client-"));
+    roots.push(root);
+    await expect(
+      HostClient.connect({
+        socketPath: path.join(root, "host.sock"),
+        start: async () => {
+          await Promise.resolve();
+          throw new Error("Open the Mischief macOS app first.");
+        },
+        timeoutMs: 100,
+      })
+    ).rejects.toThrow("Open the Mischief macOS app first.");
+  });
+
   test("rejects an incompatible Host protocol", async () => {
     const { socketPath } = await serve(2);
     await expect(

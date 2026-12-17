@@ -552,8 +552,8 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   );
 
   test(
-    "launchd Host survives app Quit and is reused on reopen",
-    { timeout: 25_000 },
+    "reuses the same launchd Host and restarts it when the app bundles a newer payload",
+    { timeout: 65_000 },
     async () => {
       const root = await mkdtemp(path.join(tmpdir(), "mischief-launchd-"));
       const label = `works.digitaloverground.mischief.host.test.${process.pid}.${Date.now()}`;
@@ -565,6 +565,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
         MISCHIEF_HOST_INSTALL_ROOT: path.join(root, "Host"),
         MISCHIEF_HOST_JOB_LABEL: label,
         MISCHIEF_HOST_LAUNCH_AGENT_PATH: plistPath,
+        MISCHIEF_HOST_PROFILE: path.join(root, "host-profile"),
         MISCHIEF_HOST_SOCKET: socketPath,
         MISCHIEF_PROFILE_DB: path.join(root, "profile"),
       };
@@ -616,22 +617,44 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
       const launchApp = async (): Promise<void> => {
         const child = spawn(app, ["--smoke-launch-host"], {
           env,
-          stdio: "ignore",
+          stdio: ["ignore", "ignore", "inherit"],
         });
         assert.equal(await waitForExit(child), 0);
       };
       try {
         await launchApp();
-        const firstPid = await waitForPid(Date.now() + 12_000);
+        const firstPid = await waitForPid(Date.now() + 20_000);
         process.kill(firstPid, 0);
         const installedScript = path.join(root, "Host", "Host.mjs");
         const installedBefore = await stat(installedScript);
+        const database = path.join(env.MISCHIEF_HOST_PROFILE, "threads.sqlite");
+        const databaseBefore = await stat(database);
         await launchApp();
         assert.equal(await waitForPid(Date.now() + 5000), firstPid);
         const installedAfter = await stat(installedScript);
         assert.equal(installedAfter.ino, installedBefore.ino);
         const plist = await stat(plistPath);
         assert.equal(plist.mode % 0o1000, 0o600);
+
+        const installedRevision = path.join(root, "Host", "Host.revision");
+        await writeFile(installedRevision, "older-bundled-Host\n");
+        await launchApp();
+        const upgradedPid = await waitForPid(Date.now() + 20_000);
+        assert.notEqual(upgradedPid, firstPid);
+        assert.throws(() => process.kill(firstPid, 0), { code: "ESRCH" });
+        const databaseAfter = await stat(database);
+        assert.equal(databaseAfter.ino, databaseBefore.ino);
+        assert.deepEqual(
+          await readFile(installedRevision),
+          await readFile(
+            new URL(
+              "../../dist/Mischief.app/Contents/Resources/Host.revision",
+              import.meta.url
+            )
+          )
+        );
+        await launchApp();
+        assert.equal(await waitForPid(Date.now() + 5000), upgradedPid);
       } catch (error) {
         const log = await readFile(
           path.join(root, "Host", "Host.log"),
