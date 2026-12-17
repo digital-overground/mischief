@@ -1153,8 +1153,8 @@ describe("view provider", () => {
           return setupComplete;
         },
         prompt: () => ({
-          id: "node",
-          message: "Node.js was not detected. Press Enter to continue.",
+          id: "addons",
+          message: "Choose optional Pi add-ons.",
         }),
       }
     );

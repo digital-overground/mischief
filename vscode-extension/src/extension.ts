@@ -19,7 +19,6 @@ import {
   commandExists,
   missingRecommendedAddons,
 } from "./setup";
-import type { SoftwareRequirement } from "./setup";
 import { magpiAcpExtension } from "./threads/acp/magpi-acp";
 import { Threads } from "./threads/threads/threads";
 import { MischiefView, registerMischiefView } from "./view";
@@ -60,40 +59,16 @@ const softwareSetup = (
   defaultAgent: () => AgentId | undefined
 ): ThreadSetup => {
   let installingAddons = false;
-  let waitingFor: SoftwareRequirement | undefined;
   let selectedAgent: AgentId | undefined;
-  const nextRequirement = (): SoftwareRequirement | undefined =>
-    manager.availableAgents().length > 0 ? undefined : "agents";
   const prompt = (agentId?: AgentId): SetupStep | undefined => {
     selectedAgent = agentId ?? selectedAgent;
-    const requirement = nextRequirement();
-    if (requirement) {
-      if (waitingFor && waitingFor !== requirement) {
-        waitingFor = undefined;
-      }
-      if (requirement === "node") {
-        return {
-          id: "node",
-          message: waitingFor
-            ? "Install Node.js 22.19 or newer and npm, then press Enter to check again."
-            : "Node.js 22.19 or newer and npm are required. Press Enter to open the Node.js install page.",
-        };
-      }
-      if (requirement === "git") {
-        return {
-          id: "git",
-          message: waitingFor
-            ? "Install Git, then press Enter to check again."
-            : "Git was not detected. Press Enter to open the Git install page.",
-        };
-      }
+    if (manager.availableAgents().length === 0) {
       return {
         id: "agents",
         message:
           "At least one Agent ACP is required. Press Enter to choose MagPi, Claude Agent, or Codex to install in Mischief-owned storage. Updates are currently manual.",
       };
     }
-    waitingFor = undefined;
     if (installingAddons) {
       return {
         id: "installing-addons",
@@ -118,8 +93,7 @@ const softwareSetup = (
 
   return {
     advance: async (selected) => {
-      const requirement = nextRequirement();
-      if (requirement === "agents") {
+      if (manager.availableAgents().length === 0) {
         const choice = await vscode.window.showQuickPick(
           AGENT_IDS.map((id) => ({ id, label: AGENTS[id].name })),
           { title: "Choose an Agent to install" }
@@ -128,26 +102,6 @@ const softwareSetup = (
           await requestAgentInstall(manager, choice.id);
         }
         return prompt(choice?.id);
-      }
-      if (requirement && waitingFor === requirement) {
-        return prompt();
-      }
-      if (waitingFor) {
-        waitingFor = undefined;
-        return prompt();
-      }
-      if (requirement) {
-        waitingFor = requirement;
-        if (requirement === "node") {
-          await vscode.env.openExternal(
-            vscode.Uri.parse("https://nodejs.org/en/download")
-          );
-        } else if (requirement === "git") {
-          await vscode.env.openExternal(
-            vscode.Uri.parse("https://git-scm.com/downloads")
-          );
-        }
-        return prompt();
       }
       if (installingAddons) {
         installingAddons = false;

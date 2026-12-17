@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -225,38 +224,4 @@ export const commandExists = (command: string): boolean => {
         executableExists(path.join(directory, `${command}${extension}`))
       )
     );
-};
-
-const supportedNode = (): boolean => {
-  if (!commandExists("node")) {
-    return false;
-  }
-  const version = spawnSync("node", ["--version"], {
-    encoding: "utf-8",
-    shell: process.platform === "win32",
-    timeout: 2000,
-  });
-  const match = /^v(?<major>\d+)\.(?<minor>\d+)\./u.exec(
-    version.stdout
-  )?.groups;
-  return (
-    match?.major !== undefined &&
-    match.minor !== undefined &&
-    (Number(match.major) > 22 ||
-      (Number(match.major) === 22 && Number(match.minor) >= 19))
-  );
-};
-
-export type SoftwareRequirement = "agents" | "git" | "node";
-
-export const nextSoftwareRequirement = (
-  hasAgent: boolean
-): SoftwareRequirement | undefined => {
-  if (!supportedNode() || !commandExists("npm")) {
-    return "node";
-  }
-  if (!commandExists("git")) {
-    return "git";
-  }
-  return hasAgent ? undefined : "agents";
 };

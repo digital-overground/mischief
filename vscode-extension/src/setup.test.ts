@@ -1,10 +1,4 @@
-import {
-  chmodSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -13,20 +7,15 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   addOnInstallCommand,
   missingRecommendedAddons,
-  nextSoftwareRequirement,
   RECOMMENDED_ADDONS,
   setTodoExtensionEnabled,
   todoExtensionEnabled,
 } from "./setup";
 
-const originalPath = process.env.PATH;
-const originalPathExt = process.env.PATHEXT;
 const directories: string[] = [];
 
 describe("setup", () => {
   afterEach(() => {
-    process.env.PATH = originalPath;
-    process.env.PATHEXT = originalPathExt;
     for (const directory of directories.splice(0)) {
       rmSync(directory, { force: true, recursive: true });
     }
@@ -131,47 +120,5 @@ describe("setup", () => {
         { extensions: ["./index.ts"], source: "npm:@juicesharp/rpiv-todo" },
       ],
     });
-  });
-
-  test("reports missing Git alongside the agent tools", () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "mischief-setup-"));
-    directories.push(directory);
-    const extension = process.platform === "win32" ? ".CMD" : "";
-    const node = path.join(directory, `node${extension}`);
-    writeFileSync(
-      node,
-      process.platform === "win32"
-        ? "@echo v22.19.0\r\n"
-        : "#!/bin/sh\necho v22.19.0\n"
-    );
-    chmodSync(node, 0o755);
-    process.env.PATH = directory;
-    process.env.PATHEXT = ".CMD";
-
-    expect(nextSoftwareRequirement(false)).toBe("node");
-
-    writeFileSync(
-      path.join(directory, `node${extension}`),
-      process.platform === "win32"
-        ? "@echo v22.18.0\r\n"
-        : "#!/bin/sh\necho v22.18.0\n"
-    );
-    expect(nextSoftwareRequirement(false)).toBe("node");
-    writeFileSync(
-      path.join(directory, `node${extension}`),
-      process.platform === "win32"
-        ? "@echo v22.19.0\r\n"
-        : "#!/bin/sh\necho v22.19.0\n"
-    );
-
-    for (const command of ["npm", "git"]) {
-      const executable = path.join(directory, `${command}${extension}`);
-      writeFileSync(executable, "");
-      chmodSync(executable, 0o755);
-      expect(nextSoftwareRequirement(false)).toBe(
-        command === "npm" ? "git" : "agents"
-      );
-    }
-    expect(nextSoftwareRequirement(true)).toBeUndefined();
   });
 });
